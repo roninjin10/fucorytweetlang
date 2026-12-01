@@ -87,15 +87,29 @@ export function requestBody(request: GrokRequest): Record<string, unknown> {
   }
 }
 
-function describeFailure(error: unknown): string {
+function redactSecret(text: string, secret: string): string {
+  return secret === "" ? text : text.split(secret).join("[REDACTED]")
+}
+
+function describeFailure(error: unknown, secret: string = ""): string {
+  let out: string
   if (isRecord(error)) {
     const tag = error["_tag"]
     const message = error["message"]
     const reason = error["reason"]
     const parts = [tag, reason, message].filter((part): part is string => typeof part === "string")
-    if (parts.length > 0) return parts.join(": ")
+    out = parts.length > 0 ? parts.join(": ") : String(error)
+  } else {
+    out = String(error)
   }
-  return String(error)
+  return redactSecret(out, secret)
+}
+
+function responseStatus(error: unknown): number | undefined {
+  if (!isRecord(error)) return undefined
+  const response = error["response"]
+  if (isRecord(response) && typeof response["status"] === "number") return response["status"]
+  return undefined
 }
 
 effect function callResponses(
@@ -104,10 +118,20 @@ effect function callResponses(
   apiKey: Redacted.Redacted<string>,
   request: GrokRequest,
 ) {
-  const bare = HttpClientRequest.post(`${baseUrl}/responses`)
+  const key = (try Effect.try(() => Redacted.value(apiKey))).trim()
+  if (key === "") {
+    throw new GrokError({ reason: "XAI_API_KEY is empty. Create a key at console.x.ai and export it." })
+  }
+  const normalizedBase = baseUrl.trim().replace(/\/+$/, "")
+  const bare = HttpClientRequest.post(`${normalizedBase}/responses`)
   const withBody = try HttpClientRequest.bodyJson(bare, requestBody(request))
-  const key = try Effect.try(() => Redacted.value(apiKey))
-  const response = try client.execute(HttpClientRequest.bearerToken(withBody, key))
+  const response = client.execute(HttpClientRequest.bearerToken(withBody, key)) catch effect (error) => {
+    const status = responseStatus(error)
+    throw new GrokError({
+      reason: describeFailure(error, key),
+      ...(status === undefined ? {} : { status }),
+    })
+  }
   const body = try response.json
   const text = outputText(body)
   if (text === undefined) {
@@ -115,7 +139,7 @@ effect function callResponses(
   }
   const json = try Effect.try({
     try: () => JSON.parse(text),
-    catch: (cause) => new GrokError({ reason: `The model returned invalid JSON: ${describeFailure(cause)}` }),
+    catch: (cause) => new GrokError({ reason: `The model returned invalid JSON: ${describeFailure(cause, key)}` }),
   })
   return { json, citations: citationsOf(body), model: request.model }
 }

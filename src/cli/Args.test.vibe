@@ -22,3 +22,19 @@ it.effect("parses commands, flags and positionals", effect () => {
     assert.strictEqual(parseArgs([]).command, "help")
   })
 })
+
+it.effect("does not swallow positionals after known boolean flags", effect () => {
+  const booleans = new Set(["live", "allow-links", "force"])
+  const post = parseArgs(["post", "--live", "first post", "second post"], booleans)
+  const lint = parseArgs(["lint", "--allow-links", "https://example.com"], booleans)
+  const explicit = parseArgs(["post", "--live=false", "first post"], booleans)
+  try Effect.try(() => {
+    assert.strictEqual(post.command, "post")
+    assert.strictEqual(flagBoolean(post, "live"), true)
+    assert.deepStrictEqual(post.positionals, ["first post", "second post"])
+    assert.strictEqual(flagBoolean(lint, "allow-links"), true)
+    assert.deepStrictEqual(lint.positionals, ["https://example.com"])
+    assert.strictEqual(flagBoolean(explicit, "live"), false)
+    assert.deepStrictEqual(explicit.positionals, ["first post"])
+  })
+})

@@ -109,7 +109,10 @@ effect function writeJson(fs: FileSystem.FileSystem, pathService: Path.Path, pat
   return effect {
     try fs.makeDirectory(pathService.dirname(path), { recursive: true })
     const text = try Effect.try(() => JSON.stringify(value, null, 2))
-    try fs.writeFileString(path, `${text}\n`)
+    const suffix = try Random.nextIntBetween(100000, 999999)
+    const tmp = `${path}.${suffix}.tmp`
+    try fs.writeFileString(tmp, `${text}\n`)
+    try fs.rename(tmp, path)
   } catch effect (error) => {
     throw new StoreError({ path, reason: describeFailure(error) })
   }

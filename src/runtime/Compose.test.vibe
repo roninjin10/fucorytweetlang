@@ -83,6 +83,21 @@ it.effect("keeps the original when the rewrite scores lower", effect () => {
   })
 })
 
+it.effect("keeps the original when the rewrite regresses slop or fails the gate", effect () => {
+  const grok = scripted([
+    drafts,
+    card(4, 1),
+    card(3, 1),
+    { angle: "plain", posts: ["a rewrite that keeps overall 4 but adds slop."] },
+    card(4, 3),
+  ])
+  const result = try Effect.provide(compose(spec), grok.layer)
+  try Effect.try(() => {
+    assert.strictEqual(result.best?.draft.posts[0], drafts.candidates[1]?.posts[0])
+    assert.strictEqual(result.passed, true)
+  })
+})
+
 it.effect("fails the gate when the rubric is not met", effect () => {
   const grok = scripted([
     drafts,

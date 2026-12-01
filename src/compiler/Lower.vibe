@@ -66,6 +66,12 @@ function quote(text: string): string {
       case "\t":
         out += "\\t"
         break
+      case "\u2028":
+        out += "\\u2028"
+        break
+      case "\u2029":
+        out += "\\u2029"
+        break
       default:
         out += character
     }
@@ -480,15 +486,29 @@ effect function closingBrace(source: string, open: number, line: number) {
     if (character === "/" && source[index + 1] === "*") {
       const close = source.indexOf("*/", index + 2)
       if (close === -1) throw new TweetSyntaxError({ line: currentLine, message: "Unterminated comment." })
+      for (const inner of source.slice(index, close + 2)) if (inner === "\n") currentLine += 1
       index = close + 2
       continue
     }
     if (character === "\"" || character === "'" || character === "`") {
+      const startLine = currentLine
       let cursor = index + 1
-      while (cursor < source.length && source[cursor] !== character) {
-        if (source[cursor] === "\\") cursor += 1
+      let closed = false
+      while (cursor < source.length) {
+        const inner = source[cursor] ?? ""
+        if (inner === "\\") {
+          if (source[cursor + 1] === "\n") currentLine += 1
+          cursor += 2
+          continue
+        }
+        if (inner === character) {
+          closed = true
+          break
+        }
+        if (inner === "\n") currentLine += 1
         cursor += 1
       }
+      if (!closed) throw new TweetSyntaxError({ line: startLine, message: "Unterminated string." })
       index = cursor + 1
       continue
     }
@@ -500,6 +520,25 @@ effect function closingBrace(source: string, open: number, line: number) {
     index += 1
   }
   throw new TweetSyntaxError({ line, message: "Missing closing brace." })
+}
+
+effect function readInlineString(source: string, start: number, line: number) {
+  let value = ""
+  let cursor = start + 1
+  while (cursor < source.length) {
+    const current = source[cursor] ?? ""
+    if (current === "\\") {
+      const escaped = source[cursor + 1] ?? ""
+      value += escaped === "n" ? "\n" : escaped === "t" ? "\t" : escaped === "r" ? "\r" : escaped
+      cursor += 2
+      continue
+    }
+    if (current === "\"") return { value, end: cursor + 1 }
+    if (current === "\n") throw new TweetSyntaxError({ line, message: "Unterminated string." })
+    value += current
+    cursor += 1
+  }
+  throw new TweetSyntaxError({ line, message: "Unterminated string." })
 }
 
 function countLines(text: string): number {
@@ -545,10 +584,9 @@ export effect function lower(source: string, options: LowerOptions = {}) {
           thoughtRef = fromMatch[1] ?? ""
           cursor += fromMatch[0].length
         } else if (afterName.startsWith("\"")) {
-          const close = afterName.indexOf("\"", 1)
-          if (close === -1) throw new TweetSyntaxError({ line, message: "Unterminated string." })
-          inlineThought = afterName.slice(1, close)
-          cursor += close + 1
+          const parsedInline = try readInlineString(source, cursor, line)
+          inlineThought = parsedInline.value
+          cursor = parsedInline.end
           while (source[cursor] === " " || source[cursor] === "\t") cursor += 1
         }
         let body = ""
@@ -615,6 +653,38 @@ export effect function lower(source: string, options: LowerOptions = {}) {
       }
     }
     const character = source[index] ?? ""
+    if (character === "/" && source[index + 1] === "/") {
+      const newline = source.indexOf("\n", index + 2)
+      const end = newline === -1 ? source.length : newline
+      out += source.slice(index, end)
+      index = end
+      atLineStart = false
+      continue
+    }
+    if (character === "/" && source[index + 1] === "*") {
+      const close = source.indexOf("*/", index + 2)
+      const end = close === -1 ? source.length : close + 2
+      const chunk = source.slice(index, end)
+      out += chunk
+      line += countLines(chunk)
+      index = end
+      atLineStart = false
+      continue
+    }
+    if (character === "\"" || character === "'" || character === "`") {
+      let cursor = index + 1
+      while (cursor < source.length && source[cursor] !== character) {
+        if (source[cursor] === "\\") cursor += 1
+        cursor += 1
+      }
+      const end = Math.min(source.length, cursor + 1)
+      const chunk = source.slice(index, end)
+      out += chunk
+      line += countLines(chunk)
+      index = end
+      atLineStart = false
+      continue
+    }
     out += character
     if (character === "\n") {
       line += 1

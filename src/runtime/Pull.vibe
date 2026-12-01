@@ -23,6 +23,8 @@ effect function getJson(client: HttpClient.HttpClient, token: string, url: strin
 
 // Pulls up to `limit` of the authenticated user's posts, newest first.
 export effect function pullOwnPosts(limit: number = 1000) {
+  const maxPosts = Number.isFinite(limit) ? Math.max(0, Math.trunc(limit)) : 1000
+  let token = ""
   return effect {
     const client = HttpClient.filterStatusOk(try HttpClient.HttpClient)
     const redacted = Config.Redacted("X_ACCESS_TOKEN") catch effect () => {
@@ -30,7 +32,12 @@ export effect function pullOwnPosts(limit: number = 1000) {
         reason: "X_ACCESS_TOKEN is not set. Pulling needs an OAuth 2.0 user token with tweet.read and users.read.",
       })
     }
-    const token = try Effect.try(() => Redacted.value(redacted))
+    token = (try Effect.try(() => Redacted.value(redacted))).trim()
+    if (token === "") {
+      throw new PostError({
+        reason: "X_ACCESS_TOKEN is empty. Pulling needs an OAuth 2.0 user token with tweet.read and users.read.",
+      })
+    }
     const me = try getJson(client, token, `${X_API}/users/me`)
     const data = isRecord(me) && isRecord(me["data"]) ? me["data"] : {}
     const id = typeof data["id"] === "string" ? data["id"] : undefined
@@ -38,14 +45,17 @@ export effect function pullOwnPosts(limit: number = 1000) {
     if (id === undefined) throw new PostError({ reason: "X returned no user id for the token." })
     const posts: Array<Post> = []
     let next: string | undefined
-    while (posts.length < limit) {
-      const pageSize = Math.min(100, Math.max(5, limit - posts.length))
+    const encodedId = try Effect.try(() => encodeURIComponent(id))
+    while (posts.length < maxPosts) {
+      const pageSize = Math.min(100, Math.max(5, maxPosts - posts.length))
+      const cursor = next
+      const encodedNext = cursor === undefined ? undefined : try Effect.try(() => encodeURIComponent(cursor))
       const query = [
         `max_results=${pageSize}`,
         "tweet.fields=created_at,public_metrics,referenced_tweets",
-        ...(next === undefined ? [] : [`pagination_token=${next}`]),
+        ...(encodedNext === undefined ? [] : [`pagination_token=${encodedNext}`]),
       ].join("&")
-      const page = try getJson(client, token, `${X_API}/users/${id}/tweets?${query}`)
+      const page = try getJson(client, token, `${X_API}/users/${encodedId}/tweets?${query}`)
       const items = isRecord(page) && Array.isArray(page["data"]) ? page["data"] : []
       for (const item of items) {
         const post = postFromApi(item)
@@ -55,12 +65,13 @@ export effect function pullOwnPosts(limit: number = 1000) {
       next = typeof meta["next_token"] === "string" ? meta["next_token"] : undefined
       if (next === undefined || items.length === 0) break
     }
-    return { handle, posts } satisfies Pulled
+    return { handle, posts: posts.slice(0, maxPosts) } satisfies Pulled
   } catch effect (error) => {
     if (error instanceof PostError) throw error
-    const reason = typeof error === "object" && error !== null && "message" in error
+    const raw = typeof error === "object" && error !== null && "message" in error
       ? String(error.message)
       : String(error)
+    const reason = token === "" ? raw : raw.split(token).join("[REDACTED]")
     throw new PostError({ reason })
   }
 }

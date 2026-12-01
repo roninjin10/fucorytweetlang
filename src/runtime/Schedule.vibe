@@ -14,7 +14,7 @@ export error BadInstant {
   }
 }
 
-const LOCAL = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s+([A-Za-z_]+\/[A-Za-z_+-]+|UTC|GMT)$/
+const LOCAL = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s+([A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+|UTC|GMT)$/
 
 // Parses an instant written as ISO-8601 with an offset ("2026-12-02T09:00:00-08:00",
 // "2026-12-02T17:00:00Z") or as a wall-clock time plus an IANA zone

@@ -36,14 +36,21 @@ export function postUrl(handle: string, id: string): string {
   return `https://x.com/${handle.replace(/^@/, "")}/status/${id}`
 }
 
-function describeFailure(error: unknown): string {
+function redactSecret(text: string, secret: string): string {
+  return secret === "" ? text : text.split(secret).join("[REDACTED]")
+}
+
+function describeFailure(error: unknown, secret: string = ""): string {
+  let out: string
   if (isRecord(error)) {
     const parts = [error["_tag"], error["reason"], error["message"]].filter((part): part is string =>
       typeof part === "string"
     )
-    if (parts.length > 0) return parts.join(": ")
+    out = parts.length > 0 ? parts.join(": ") : String(error)
+  } else {
+    out = String(error)
   }
-  return String(error)
+  return redactSecret(out, secret)
 }
 
 effect function createPost(client: HttpClient.HttpClient, token: string, text: string, replyTo: string | undefined) {
@@ -70,8 +77,14 @@ export const XLive = Layer.effect(
           })
         }
         const handle = Config.withDefault(Config.String("X_HANDLE"), "i") catch () => "i"
+        let bearer = ""
         return effect {
-          const bearer = try Effect.try(() => Redacted.value(token))
+          bearer = (try Effect.try(() => Redacted.value(token))).trim()
+          if (bearer === "") {
+            throw new PostError({
+              reason: "X_ACCESS_TOKEN is empty. Posting needs an OAuth 2.0 user token with tweet.write.",
+            })
+          }
           const ids: Array<string> = []
           for (const text of posts) {
             const id = try createPost(client, bearer, text, ids.at(-1))
@@ -80,7 +93,7 @@ export const XLive = Layer.effect(
           return { ids, urls: ids.map((id) => postUrl(handle, id)) }
         } catch effect (error) => {
           if (error instanceof PostError) throw error
-          throw new PostError({ reason: describeFailure(error) })
+          throw new PostError({ reason: describeFailure(error, bearer) })
         }
       },
     }

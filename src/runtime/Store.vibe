@@ -52,7 +52,10 @@ export function fileStore(path: string = DEFAULT_STORE_PATH) {
           return effect {
             try fs.makeDirectory(directory, { recursive: true })
             const text = try Effect.try(() => JSON.stringify(posts, null, 2))
-            try fs.writeFileString(path, `${text}\n`)
+            const suffix = try Random.nextIntBetween(100000, 999999)
+            const tmp = `${path}.${suffix}.tmp`
+            try fs.writeFileString(tmp, `${text}\n`)
+            try fs.rename(tmp, path)
           } catch effect (error) => {
             throw new StoreError({ path, reason: describeFailure(error) })
           }
@@ -94,6 +97,7 @@ export effect function update(updated: ScheduledPost) {
 
 export effect function nextId(spec: string) {
   const millis = try Clock.currentTimeMillis
+  const noise = try Random.nextIntBetween(1000, 9999)
   const slug = spec.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
-  return `${millis.toString(36)}-${slug === "" ? "post" : slug}`
+  return `${millis.toString(36)}${noise.toString(36)}-${slug === "" ? "post" : slug}`
 }

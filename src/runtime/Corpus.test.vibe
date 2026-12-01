@@ -119,3 +119,13 @@ it.effect("rejects files that are not archives", effect () => {
     assert.ok(broken instanceof ArchiveError)
   })
 })
+
+it.effect("accepts trailing semicolons and empty reply fields in archives", effect () => {
+  const posts = try parseArchive(
+    `window.YTD.tweets.part0 = [{"tweet":{"id_str":"10","full_text":"plain original post with a concrete number: 42ms latency drop.","in_reply_to_status_id_str":"","created_at":"Sun Oct 14 20:19:24 +0000 2018","favorite_count":"10","retweet_count":"1"}}];`,
+  )
+  try Effect.try(() => {
+    assert.strictEqual(posts.length, 1)
+    assert.strictEqual(posts[0]?.isReply, false)
+  })
+})

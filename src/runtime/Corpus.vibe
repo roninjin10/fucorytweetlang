@@ -90,8 +90,10 @@ export function postFromArchive(entry: unknown): Post | undefined {
   if (id === undefined || raw === undefined) return undefined
   const text = decodeEntities(expandUrls(raw, tweet["entities"]))
   const isRepost = text.startsWith("RT @") || tweet["retweeted_status"] !== undefined
-  const isReply = asString(tweet["in_reply_to_status_id_str"]) !== undefined
-    || asString(tweet["in_reply_to_user_id_str"]) !== undefined
+  const replyStatus = asString(tweet["in_reply_to_status_id_str"])
+  const replyUser = asString(tweet["in_reply_to_user_id_str"])
+  const isReply = (replyStatus !== undefined && replyStatus !== "")
+    || (replyUser !== undefined && replyUser !== "")
   return {
     id,
     text,
@@ -109,8 +111,11 @@ export function postFromArchive(entry: unknown): Post | undefined {
 export effect function parseArchive(text: string) {
   const trimmed = text.trim()
   const start = trimmed.indexOf("[")
-  if (start === -1) throw new ArchiveError({ reason: "No JSON array found. Pass data/tweets.js from an X archive." })
-  const body = trimmed.slice(start)
+  const end = trimmed.lastIndexOf("]")
+  if (start === -1 || end === -1 || end < start) {
+    throw new ArchiveError({ reason: "No JSON array found. Pass data/tweets.js from an X archive." })
+  }
+  const body = trimmed.slice(start, end + 1)
   const parsed = try Effect.try({
     try: () => JSON.parse(body) as unknown,
     catch: () => new ArchiveError({ reason: "The archive file is not valid JSON after its assignment prefix." }),

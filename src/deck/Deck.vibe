@@ -46,9 +46,22 @@ function describeFailure(error: unknown): string {
   return String(error)
 }
 
+const LOCAL_ORIGIN = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i
+
+// Rejects cross-origin browser requests to mutating endpoints (CSRF protection).
+effect function checkOrigin() {
+  const request = try HttpServerRequest.HttpServerRequest
+  if (request.method === "GET" || request.method === "HEAD") return
+  const origin = request.headers["origin"]
+  if (typeof origin === "string" && origin !== "" && !LOCAL_ORIGIN.test(origin)) {
+    throw new DeckError({ status: 403, reason: `Cross-origin request from ${origin} is not allowed.` })
+  }
+}
+
 // Runs a handler and turns any failure into a JSON error response.
 effect function reply<A, E, R>(program: A!E!R) {
   return effect {
+    try checkOrigin()
     const value = try program
     return try HttpServerResponse.json(value)
   } catch effect (error) => {
@@ -110,7 +123,7 @@ export function specFor(
   workspace: Workspace,
   thought: ThoughtEntry,
   examples: ReadonlyArray<string>,
-  body: typeof ComposeBody.Type,
+  body: ComposeBody,
 ): TweetSpec {
   const settings = workspace.settings
   const format = body.format ?? settings.format
@@ -137,7 +150,7 @@ export function specFor(
   }
 }
 
-effect function composeThought(body: typeof ComposeBody.Type) {
+effect function composeThought(body: ComposeBody) {
   const workspace = try (try WorkspaceStore).load()
   const thought = workspace.thoughts.find((entry) => entry.id === body.thoughtId)
   if (thought === undefined) throw new DeckError({ status: 404, reason: `No thought ${body.thoughtId}.` })
@@ -169,6 +182,9 @@ effect function setDraft(next: DraftRecord) {
 // Replaces a draft's text by hand and re-lints it; the scorecard is dropped
 // because it no longer describes the text.
 effect function editDraft(id: string, posts: ReadonlyArray<string>) {
+  if (posts.length === 0 || posts.every((post) => post.trim() === "")) {
+    throw new DeckError({ status: 400, reason: "A draft needs at least one non-empty post." })
+  }
   const draft = try draftById(id)
   const workspace = try (try WorkspaceStore).load()
   const best = draft.result.best
@@ -219,7 +235,7 @@ effect function postDraftNow(id: string) {
   return posted
 }
 
-effect function importArchive(body: typeof ImportBody.Type) {
+effect function importArchive(body: ImportBody) {
   const posts = try parseArchive(body.text)
   const now = try Clock.currentTimeMillis
   const corpus = {

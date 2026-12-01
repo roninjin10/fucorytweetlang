@@ -35,10 +35,11 @@ const ARCHIVE =
   `window.YTD.tweets.part0 = [{"tweet":{"id_str":"1","full_text":"every DSL is a confession about what the team couldn't agree on in plain code.","created_at":"Sun Oct 14 20:19:24 +0000 2018","favorite_count":"300","retweet_count":"40"}}]`
 
 effect function call<R>(
-  handler: Effect.Effect<HttpServerResponse.HttpServerResponse, unknown, R>,
+  handler: HttpServerResponse.HttpServerResponse!unknown!R,
   method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   body?: unknown,
+  headers?: Readonly<Record<string, string>>,
 ) {
   const bare = method === "GET"
     ? HttpClientRequest.get(`http://deck${path}`)
@@ -47,7 +48,8 @@ effect function call<R>(
     : method === "PUT"
     ? HttpClientRequest.put(`http://deck${path}`)
     : HttpClientRequest.make("DELETE")(`http://deck${path}`)
-  const request = body === undefined ? bare : try HttpClientRequest.bodyJson(bare, body)
+  const withHeaders = headers === undefined ? bare : HttpClientRequest.setHeaders(bare, headers)
+  const request = body === undefined ? withHeaders : try HttpClientRequest.bodyJson(withHeaders, body)
   const response = try provideService(
     handler,
     HttpServerRequest.HttpServerRequest,
@@ -89,6 +91,21 @@ it.live("drives the whole deck through its API", () =>
         const derived = try call(handler, "POST", "/api/voice/derive")
         const bad = try call(handler, "POST", "/api/compose", { thoughtId: "missing" })
         const lintBad = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: ["Let that sink in #ai"] })
+        const emptyEdit = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: [] })
+        const crossOrigin = try call(
+          handler,
+          "POST",
+          "/api/publish-due",
+          undefined,
+          { origin: "https://evil.example" },
+        )
+        const localOrigin = try call(
+          handler,
+          "POST",
+          "/api/publish-due",
+          undefined,
+          { origin: "http://127.0.0.1:4040" },
+        )
 
         try Effect.try(() => {
           assert.strictEqual(empty.status, 200)
@@ -115,6 +132,9 @@ it.live("drives the whole deck through its API", () =>
           ])
           assert.strictEqual(bad.status, 404)
           assert.strictEqual(lintBad.status, 200)
+          assert.strictEqual(emptyEdit.status, 400)
+          assert.strictEqual(crossOrigin.status, 403)
+          assert.strictEqual(localOrigin.status, 200)
           const edited = lintBad.json["result"] as { passed: boolean }
           assert.strictEqual(edited.passed, false)
           assert.strictEqual(grok.requests.length, 5)

@@ -189,7 +189,24 @@ export effect function compose(spec: TweetSpec, options: ComposeOptions = {}) {
     if (rewritten.posts.length === best.draft.posts.length) {
       const scorecard = has("judge") ? try askJudge(spec, rewritten, prompts) : undefined
       const candidate = withLint(spec, rewritten, scorecard)
-      const improved = candidate.lint.ok && (!has("judge") || overallOf(candidate) >= overallOf(best))
+      const bestFailures = has("gate") && best.scorecard !== undefined
+        ? gateFailures(spec.rubric, best.scorecard).length
+        : 0
+      const candidateFailures = has("gate") && candidate.scorecard !== undefined
+        ? gateFailures(spec.rubric, candidate.scorecard).length
+        : 0
+      const scoreNotWorse = !has("judge") || (
+        candidateFailures <= bestFailures
+        && (
+          overallOf(candidate) > overallOf(best)
+          || (
+            overallOf(candidate) === overallOf(best)
+            && (candidate.scorecard === undefined || best.scorecard === undefined
+              || scoreOf(candidate.scorecard, "slop") <= scoreOf(best.scorecard, "slop"))
+          )
+        )
+      )
+      const improved = candidate.lint.ok && scoreNotWorse
       if (improved) {
         judged = [candidate, ...judged]
         best = candidate

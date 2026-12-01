@@ -136,3 +136,18 @@ it.effect("reports syntax errors with the source line", effect () => {
     if (badDimension instanceof TweetSyntaxError) assert.strictEqual(badDimension.line, 2)
   })
 })
+
+it.effect("handles escaped inline strings and braces inside top-level comments", effect () => {
+  const source = [
+    "// a comment with an unmatched { brace",
+    "const text = \"another { brace\"",
+    "thought Quoted \"he said \\\"ship it\\\"\" ",
+    "",
+  ].join("\n")
+  const result = try lower(source)
+  try Effect.try(() => {
+    assert.strictEqual(result.declarations.length, 1)
+    assert.strictEqual(result.declarations[0]?.name, "Quoted")
+    assert.ok(result.code.includes("text: \"he said \\\"ship it\\\"\""))
+  })
+})

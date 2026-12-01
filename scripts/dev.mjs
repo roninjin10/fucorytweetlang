@@ -32,7 +32,7 @@ build.on("exit", (code, signal) => {
     const plain = watchOutput.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
     if (!plain.includes("Found 0 errors. Watching for file changes.")) return
     console.log("dev: compiler is watching; starting Node.")
-    runner = track(spawn(process.execPath, ["--watch", "--enable-source-maps", "dist/main.js"], { stdio: "inherit" }))
+    runner = track(spawn(process.execPath, ["--watch", "--enable-source-maps", "dist/cli/Main.js", "deck"], { stdio: "inherit" }))
   })
   process.on("SIGINT", () => stop(130))
   process.on("SIGTERM", () => stop(143))

@@ -3,15 +3,22 @@ import { mkdirSync } from "node:fs"
 
 const out = process.argv[2]
 const archive = process.argv[3]
+if (!out || !archive) {
+  console.error("usage: node deck.mjs <output-dir> <path/to/tweets.js>")
+  process.exit(64)
+}
+const deckUrl = process.env.DECK_URL ?? "http://127.0.0.1:4048/"
+const executablePath = process.env.CHROME_PATH ?? "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary"
 mkdirSync(out, { recursive: true })
-const browser = await chromium.launch({ executablePath: "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary", headless: true })
+const browser = await chromium.launch({ executablePath, headless: true })
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, recordVideo: { dir: out, size: { width: 1440, height: 900 } }, colorScheme: "dark" })
 const page = await context.newPage()
 const pause = (ms) => page.waitForTimeout(ms)
 const shot = (name) => page.screenshot({ path: `${out}/${name}.png` })
 const toastGone = () => page.waitForFunction(() => !document.getElementById("toast").classList.contains("show"), null, { timeout: 15000 }).catch(() => {})
 
-await page.goto("http://localhost:4048/")
+try {
+await page.goto(deckUrl)
 await page.waitForSelector("#status:not(:empty)")
 await pause(1200)
 await shot("01-empty-deck")
@@ -76,7 +83,8 @@ await page.click("#publishDue")
 await page.waitForFunction(() => [...document.querySelectorAll("#schedule .card .meta span")].some((s) => s.textContent === "posted"), null, { timeout: 20000 })
 await pause(2500)
 await shot("07-published-dry-run")
-
-await context.close()
-await browser.close()
 console.log("done")
+} finally {
+  await context.close()
+  await browser.close()
+}

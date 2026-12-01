@@ -126,7 +126,7 @@ const api = async (method, path, body) => {
   return json;
 };
 const busy = async (button, work) => { const label = button.textContent; button.disabled = true; button.textContent = label + "…"; try { return await work(); } catch (error) { toast(error.message, 6000); } finally { button.disabled = false; button.textContent = label; } };
-const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[c]);
+const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[c]);
 const when = (iso) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const scoreClass = (dimension, score) => dimension === "slop" ? (score <= 1 ? "good" : score <= 2 ? "mid" : "low") : (score >= 4 ? "good" : score >= 3 ? "mid" : "low");
 
@@ -173,13 +173,13 @@ function renderDrafts() {
     const thought = ws.thoughts.find((t) => t.id === draft.thoughtId);
     const card = document.createElement("div"); card.className = "card";
     if (!best) { card.innerHTML = `<div class="meta">no candidate</div>`; list.appendChild(card); continue; }
-    const scores = best.scorecard ? best.scorecard.scores.map((s) => `<span class="chip ${scoreClass(s.dimension, s.score)}" title="${esc(s.note)}">${s.dimension} ${s.score}</span>`).join("") : '<span class="chip">not judged</span>';
-    const issues = best.lint.issues.map((i) => `<div class="issue ${i.severity}">${i.rule}: ${esc(i.message)}${i.excerpt ? ` [${esc(i.excerpt)}]` : ""}</div>`).join("");
-    const failures = draft.result.failures.map((f) => `<div class="issue error">gate: ${f.dimension} ${f.op} ${f.wanted}, got ${f.got}</div>`).join("");
+    const scores = best.scorecard ? best.scorecard.scores.map((s) => `<span class="chip ${scoreClass(s.dimension, s.score)}" title="${esc(s.note)}">${esc(s.dimension)} ${esc(s.score)}</span>`).join("") : '<span class="chip">not judged</span>';
+    const issues = best.lint.issues.map((i) => `<div class="issue ${i.severity === "error" ? "error" : "warning"}">${esc(i.rule)}: ${esc(i.message)}${i.excerpt ? ` [${esc(i.excerpt)}]` : ""}</div>`).join("");
+    const failures = draft.result.failures.map((f) => `<div class="issue error">gate: ${esc(f.dimension)} ${esc(f.op)} ${esc(f.wanted)}, got ${esc(f.got)}</div>`).join("");
     card.innerHTML = `
       <div class="text">${best.draft.posts.map((p, i) => (best.draft.posts.length > 1 ? `[${i + 1}] ` : "") + esc(p)).join("\n\n")}</div>
       <div class="chips">${scores}</div>
-      <div class="meta"><span class="${draft.result.passed ? "pass" : "fail"}">${draft.result.passed ? "passes the gate" : "does not pass"}</span><span>${best.lint.weightedLength} weighted</span><span>${draft.status}</span><span>${when(draft.createdAt)}</span><span>${draft.result.model}</span></div>
+      <div class="meta"><span class="${draft.result.passed ? "pass" : "fail"}">${draft.result.passed ? "passes the gate" : "does not pass"}</span><span>${esc(best.lint.weightedLength)} weighted</span><span>${esc(draft.status)}</span><span>${esc(when(draft.createdAt))}</span><span>${esc(draft.result.model)}</span></div>
       ${best.scorecard && best.scorecard.fix ? `<div class="meta">fix: ${esc(best.scorecard.fix)}</div>` : ""}
       <div class="meta">angle: ${esc(best.draft.angle)}${thought ? ` · from: ${esc(thought.text.slice(0, 60))}` : ""}</div>
       ${issues}${failures}
@@ -192,7 +192,7 @@ function renderDrafts() {
     card.querySelector(".regen").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/compose", { thoughtId: draft.thoughtId, format: draft.result.best.draft.posts.length > 1 ? "thread" : undefined }); await refresh(); });
     card.querySelector(".edit").onclick = () => { const ed = card.querySelector(".editor"); ed.style.display = "block"; ed.querySelector(".editText").value = best.draft.posts.join("\n\n---\n\n"); };
     card.querySelector(".cancelEdit").onclick = () => { card.querySelector(".editor").style.display = "none"; };
-    card.querySelector(".saveEdit").onclick = (e) => busy(e.target, async () => { const posts = card.querySelector(".editText").value.split(/\n\s*---\s*\n/).map((p) => p.trim()).filter(Boolean); await api("PUT", `/api/drafts/${draft.id}/text`, { posts }); await refresh(); });
+    card.querySelector(".saveEdit").onclick = (e) => busy(e.target, async () => { const posts = card.querySelector(".editText").value.split(/\n\s*---\s*\n/).map((p) => p.trim()).filter(Boolean); if (posts.length === 0) throw new Error("enter at least one post"); await api("PUT", `/api/drafts/${encodeURIComponent(draft.id)}/text`, { posts }); await refresh(); });
     card.querySelector(".schedule").onclick = (e) => busy(e.target, async () => { const at = card.querySelector(".at").value.trim(); if (!at) throw new Error("when? e.g. 2026-12-02 09:00 America/Los_Angeles"); await api("POST", `/api/drafts/${draft.id}/schedule`, { at }); await refresh(); toast("scheduled"); });
     card.querySelector(".postNow").onclick = (e) => busy(e.target, async () => { if (!confirm("Post this now? (dry run unless the deck was started with --live)")) return; const posted = await api("POST", `/api/drafts/${draft.id}/post`); await refresh(); toast(posted.urls && posted.urls.length ? posted.urls.join(" ") : "posted (dry run)"); });
     card.querySelector(".discard").onclick = (e) => busy(e.target, async () => { await api("POST", `/api/drafts/${draft.id}/discard`); await refresh(); });
@@ -209,7 +209,7 @@ function renderSchedule() {
     const isDue = post.status === "pending" && post.at <= state.now;
     const card = document.createElement("div"); card.className = "card";
     card.innerHTML = `<div class="text">${post.posts.map((p, i) => (post.posts.length > 1 ? `[${i + 1}] ` : "") + esc(p)).join("\n\n")}</div>
-      <div class="meta"><span class="${post.status === "posted" ? "pass" : post.status === "failed" ? "fail" : ""}">${isDue ? "due" : post.status}</span><span>${when(post.at)}</span><span>${esc(post.spec)}</span>${post.postedIds.length ? `<span>ids ${post.postedIds.join(", ")}</span>` : ""}</div>
+      <div class="meta"><span class="${post.status === "posted" ? "pass" : post.status === "failed" ? "fail" : ""}">${esc(isDue ? "due" : post.status)}</span><span>${esc(when(post.at))}</span><span>${esc(post.spec)}</span>${post.postedIds.length ? `<span>ids ${esc(post.postedIds.join(", "))}</span>` : ""}</div>
       ${post.error ? `<div class="issue error">${esc(post.error)}</div>` : ""}
       ${post.status === "pending" ? '<div class="actions"><button class="danger cancel">Cancel</button></div>' : ""}`;
     const cancel = card.querySelector(".cancel");
@@ -223,7 +223,7 @@ async function renderCorpus() {
   $("corpusCount").textContent = s.total;
   $("corpusStats").innerHTML = s.total === 0
     ? "No posts yet. Import <b>data/tweets.js</b> from your X archive (Settings → Download an archive of your data), or pull from the API with X_ACCESS_TOKEN set."
-    : `${s.originals} originals · ${s.replies} replies · ${s.reposts} reposts · ${s.exemplary} exemplary · median ${s.medianLikes} likes · top ${s.topLikes} · ${state.corpus.source}${state.corpus.handle ? " · @" + esc(state.corpus.handle) : ""}`;
+    : `${esc(s.originals)} originals · ${esc(s.replies)} replies · ${esc(s.reposts)} reposts · ${esc(s.exemplary)} exemplary · median ${esc(s.medianLikes)} likes · top ${esc(s.topLikes)} · ${esc(state.corpus.source)}${state.corpus.handle ? " · @" + esc(state.corpus.handle) : ""}`;
   const list = $("corpus"); list.innerHTML = "";
   if (s.total === 0) return;
   const corpus = await api("GET", "/api/corpus");

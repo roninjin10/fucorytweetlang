@@ -7,7 +7,7 @@ export interface Parsed {
   readonly flags: ReadonlyMap<string, string | true>
 }
 
-export function parseArgs(args: ReadonlyArray<string>): Parsed {
+export function parseArgs(args: ReadonlyArray<string>, booleanFlags?: ReadonlySet<string>): Parsed {
   const positionals: Array<string> = []
   const flags = new Map<string, string | true>()
   let index = 0
@@ -26,7 +26,7 @@ export function parseArgs(args: ReadonlyArray<string>): Parsed {
         continue
       }
       const next = args[index + 1]
-      if (next === undefined || next.startsWith("--")) {
+      if (booleanFlags?.has(body) === true || next === undefined || next.startsWith("--")) {
         flags.set(body, true)
         index += 1
       } else {
