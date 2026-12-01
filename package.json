@@ -54,7 +54,8 @@
     "lint": "vibe lint -p tsconfig.test.json",
     "check": "vibe format --check && vibe lint -p tsconfig.test.json",
     "examples": "node bin/fucorytweetlang.mjs compile examples/shower-thought.tweet --runtime ../../src/index.vibe && node bin/fucorytweetlang.mjs compile examples/launch-thread.tweet --runtime ../../src/index.vibe && node bin/fucorytweetlang.mjs compile examples/with-main.tweet --runtime ../../src/index.vibe && vibe -p tsconfig.examples.json --noEmit",
-    "prompt": "node bin/fucorytweetlang.mjs prompt"
+    "prompt": "node bin/fucorytweetlang.mjs prompt",
+    "mock": "node scripts/mock-xai.mjs 4100"
   },
   "dependencies": {
     "@effect/platform-node": "4.1.1",

@@ -36,6 +36,12 @@ fucorytweetlang publish-due --live              # from cron, when the time comes
 
 > **Status.** v0. VibeLang itself is alpha and will change in breaking ways; so will this. The pipeline, linter and compiler are tested; the live Grok and X calls follow the current documentation and are not covered by tests.
 
+## Evidence
+
+[docs/evidence](docs/evidence/README.md) has a recording of the CLI and a recording of the deck in Chrome, with screenshots, plus the test and check output and the commands to reproduce them. The model in the recordings is `scripts/mock-xai.mjs`, a local stand-in for the xAI Responses API, so they prove the plumbing rather than Grok's writing.
+
+![The deck](docs/evidence/06-scheduled.png)
+
 ## For agents
 
 The way to use fucorytweetlang is to hand your coding agent the prompt and let it learn the language:
