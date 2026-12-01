@@ -8,6 +8,8 @@ Read `node_modules/vibelang/skills/vibelang/SKILL.md` before editing a `.vibe` f
 
 - `src/compiler/Lower.vibe`: `.tweet` to `.vibe`. Six forms, each lowered to a typed constant on its source line.
 - `src/runtime/`: `Model` (schemas), `Length` (twitter-text weighting), `Lint` (anti-slop rules), `Prompts`, `Grok` (xAI Responses API over `HttpClient`), `Compose` (draft, lint, judge, humanize, gate), `Schedule`, `Store`, `X` (posting), `Program` (runs lowered modules), `Live` (production wiring).
+- `src/runtime/Corpus.vibe`, `Pull.vibe`, `Derive.vibe`: your own posts (archive or API) and the voice derived from them. `Workspace.vibe`: the deck's persisted state. `Publish.vibe`: posting what is due.
+- `src/deck/Deck.vibe` + `deck.html`: the dashboard's JSON API and page. The page is plain HTML and JS, read from disk at start.
 - `src/flows/Flows.ts`: Smithers actions and flows over the runtime.
 - `src/cli/`: the `fucorytweetlang` command. Host calls that no Effect service covers live in `Host.ts`.
 - `examples/*.tweet`: programs the `examples` script compiles and type-checks.

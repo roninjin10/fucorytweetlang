@@ -1,0 +1,45 @@
+// Posts what is due. Shared by the CLI, the deck and the daemon.
+
+import type { ScheduledPost } from "./Model.vibe"
+import { due, toIso } from "./Schedule.vibe"
+import { ScheduleStore, update } from "./Store.vibe"
+import { Poster } from "./X.vibe"
+
+export schema PublishOutcome {
+  id: string
+  status: "posted" | "failed"
+  urls: ReadonlyArray<string>
+  error?: string
+}
+
+export schema PublishReport {
+  at: string
+  outcomes: ReadonlyArray<PublishOutcome>
+}
+
+effect function publishOne(post: ScheduledPost) {
+  const poster = try Poster
+  const outcome = try exit(poster.post(post.posts))
+  const handled = match (outcome) {
+    when Exit.Success(let posted): effect {
+      try update({ ...post, status: "posted", postedIds: posted.ids })
+      return { id: post.id, status: "posted", urls: posted.urls } satisfies PublishOutcome
+    };
+    when Exit.Failure(let cause): effect {
+      const reason = Cause.pretty(cause)
+      try update({ ...post, status: "failed", error: reason })
+      return { id: post.id, status: "failed", urls: [], error: reason } satisfies PublishOutcome
+    };
+  }
+  return try handled
+}
+
+// Posts every pending post whose instant has passed, oldest first.
+export effect function publishDue() {
+  const store = try ScheduleStore
+  const now = try Clock.currentTimeMillis
+  const posts = due(try store.all(), now)
+  const outcomes: Array<PublishOutcome> = []
+  for (const post of posts) outcomes.push(try publishOne(post))
+  return { at: toIso(now), outcomes } satisfies PublishReport
+}

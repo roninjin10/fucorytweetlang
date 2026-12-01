@@ -44,6 +44,17 @@ The way to use fucorytweetlang is to hand your coding agent the prompt and let i
 npx fucorytweetlang prompt | pbcopy     # or read SKILL.md
 ```
 
+The pieces fit together like this:
+
+```
+your X archive ──tweets import──▶ corpus ──voice derive──▶ voice ─┐
+                                                                  ▼
+shower thought ──▶ draft ──▶ lint ──▶ judge ──▶ humanize ──▶ gate ──▶ schedule ──▶ publish-due
+                 (Grok)   (rules)   (Grok)     (Grok)    (rubric)   (.fucory)     (X API)
+                                      ▲
+                       deck: edit voice, prompts, settings; regenerate
+```
+
 [SKILL.md](SKILL.md) teaches the forms, the commands, the workflow (thought, voice, draft, read the scorecard, lint, schedule, show the person, then `--live`), and the rules the linter and judge enforce. Claude Code, Codex, Cursor and friends can take it as a skill file as is.
 
 ## Install
@@ -61,6 +72,10 @@ For posting: `X_ACCESS_TOKEN` (an OAuth 2.0 user token with `tweet.read tweet.wr
 
 **A pipeline.** `draft`, `lint`, `judge`, `humanize`, `gate`. Grok drafts N candidates as structured JSON in your voice. The linter applies about thirty rules nobody should have to argue about again: hashtags, "here's the thing", em dashes, "it's not X, it's Y", engagement bait, thread markers, announcement voice, model vocabulary, links in the body, and so on, each with the reason. The judge scores seven dimensions 1 to 5 (specificity, hook, insight, voice, clarity, slop, overall) and names one fix. The winner gets one careful rewrite, is re-linted and re-judged, and the rubric decides. [docs/craft.md](docs/craft.md) has the research every rule is built on: the open-sourced X ranking weights, Buffer's 18.8M-post studies, Paul Graham, Julian Shapiro, Nicolas Cole, Visakan Veerasamy, and Wikipedia's catalogue of machine tells.
 
+**Your posts as data.** `tweets import` reads `data/tweets.js` from your X archive (or the zip, or the unzipped folder); `tweets pull` reads your timeline through the X API. The corpus is scored by engagement, filtered to posts worth imitating (original, no link, clean under the linter), and feeds the voice: `voice derive` has Grok write `about`, `sounds like` and `never` from your best posts, which also become the examples the drafter imitates and the judge scores against.
+
+**The deck.** `fucorytweetlang deck` serves a dashboard at `localhost:4040`: TweetDeck columns for thoughts, drafts with scorecards and lint, the schedule, and your own posts by engagement, plus an agent panel where the voice, the settings (model, variants, format, search, rubric gates) and the three system prompt templates are editable. Change a prompt, hit regenerate, compare. Import the archive by picking the file in the browser. Nothing posts unless the deck was started with `--live`.
+
 **Scheduling.** X has no scheduling API, so fucorytweetlang keeps the queue in `.fucory/schedule.json`. `schedule add`, `schedule list`, `schedule cancel`, `publish-due` and `daemon` run it. Threads are chains of self-replies.
 
 **Smithers flows.** `ComposeFlow`, `ScheduleFlow` and `PublishDueFlow` in [src/flows/Flows.ts](src/flows/Flows.ts) wrap the runtime as journaled actions on a Smithers engine, so a run is resumable and every step is cached by payload. Import them from `fucorytweetlang/flows`.
@@ -77,6 +92,11 @@ fucorytweetlang schedule list | cancel <id>
 fucorytweetlang publish-due [--live]
 fucorytweetlang daemon [--every 60] [--live]
 fucorytweetlang post "<post>" ["<post 2>" ...] [--live]
+fucorytweetlang tweets import <data/tweets.js | archive.zip | folder> [--handle you]
+fucorytweetlang tweets pull [--limit 1000]
+fucorytweetlang tweets stats
+fucorytweetlang voice derive [--name Will] [--examples 12] [--out voice.json]
+fucorytweetlang deck [--port 4040] [--live]
 fucorytweetlang prompt
 ```
 

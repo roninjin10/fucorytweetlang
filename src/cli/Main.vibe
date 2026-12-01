@@ -14,6 +14,13 @@ import { DEFAULT_MODEL, DEFAULT_RUBRIC, DEFAULT_VOICE, Voice as VoiceSchema } fr
 import { describe, due, parseInstant, toIso, upcoming } from "../runtime/Schedule.vibe"
 import { DEFAULT_STORE_PATH, enqueue, nextId, ScheduleStore, update } from "../runtime/Store.vibe"
 import { Poster } from "../runtime/X.vibe"
+import { ExperimentalNodeHttpServer } from "vibelang-runtime/experimental/platform-node"
+import { app } from "../deck/Deck.vibe"
+import { parseArchive, stats, topExamples } from "../runtime/Corpus.vibe"
+import { deriveVoice } from "../runtime/Derive.vibe"
+import { publishDue as publishDuePosts } from "../runtime/Publish.vibe"
+import { pullOwnPosts } from "../runtime/Pull.vibe"
+import { CorpusStore, updateWorkspace, WorkspaceStore } from "../runtime/Workspace.vibe"
 import { flagBoolean, flagList, flagNumber, flagString, parseArgs, type Parsed } from "./Args.vibe"
 import { argv, exitWith, packageRoot, runInherited, vibeBinary } from "./Host.ts"
 
@@ -48,6 +55,19 @@ const USAGE = `fucorytweetlang: a VibeLang superset for composing, judging and s
 
   fucorytweetlang post "<post>" ["<post 2>" ...] [--live]
       Post now.
+
+  fucorytweetlang tweets import <data/tweets.js | archive.zip | folder> [--handle you]
+  fucorytweetlang tweets pull [--limit 1000]
+  fucorytweetlang tweets stats
+      Your own posts as data: from the X archive, or from the API with X_ACCESS_TOKEN.
+
+  fucorytweetlang voice derive [--name Will] [--examples 12] [--out voice.json]
+      Build the voice from your corpus: Grok writes about / sounds like / never from
+      your best posts, which also become the examples.
+
+  fucorytweetlang deck [--port 4040] [--live]
+      Serve the dashboard: thoughts, drafts with scorecards, schedule, your posts,
+      and the agent panel for voice, settings and prompts.
 
   fucorytweetlang prompt
       Print the prompt an agent reads to learn fucorytweetlang (SKILL.md).
@@ -260,33 +280,149 @@ effect function scheduleCommand(parsed: Parsed) {
 }
 
 effect function publishDue() {
-  const store = try ScheduleStore
-  const poster = try Poster
-  const now = try Clock.currentTimeMillis
-  const posts = due(try store.all(), now)
-  if (posts.length === 0) {
-    try Console.log(`nothing due at ${toIso(now)}`)
+  const report = try publishDuePosts()
+  if (report.outcomes.length === 0) {
+    try Console.log(`nothing due at ${report.at}`)
     return 0
   }
-  let failures = 0
-  for (const post of posts) {
-    const outcome = try exit(poster.post(post.posts))
-    const handled = match (outcome) {
-      when Exit.Success(let posted): effect {
-        try update({ ...post, status: "posted", postedIds: posted.ids })
-        try Console.log(`posted ${post.id}${posted.urls.length === 0 ? "" : ` ${posted.urls.join(" ")}`}`)
-        return 0
-      };
-      when Exit.Failure(let cause): effect {
-        const reason = Cause.pretty(cause)
-        try update({ ...post, status: "failed", error: reason })
-        try Console.log(`failed ${post.id}: ${reason}`)
-        return 1
-      };
-    }
-    failures += try handled
+  for (const outcome of report.outcomes) {
+    try Console.log(
+      outcome.status === "posted"
+        ? `posted ${outcome.id}${outcome.urls.length === 0 ? "" : ` ${outcome.urls.join(" ")}`}`
+        : `failed ${outcome.id}: ${outcome.error ?? ""}`,
+    )
   }
-  return failures === 0 ? 0 : 1
+  return report.outcomes.every((outcome) => outcome.status === "posted") ? 0 : 1
+}
+
+effect function readArchiveSource(input: string) {
+  const fs = try FileSystem.FileSystem
+  const info = try fs.stat(input)
+  if (info.type === "Directory") {
+    const direct = `${input}/data/tweets.js`
+    const flat = `${input}/tweets.js`
+    const candidate = (try fs.exists(direct)) ? direct : flat
+    return try fs.readFileString(candidate)
+  }
+  if (input.endsWith(".zip")) {
+    return try scoped(effect {
+      const directory = try fs.makeTempDirectoryScoped()
+      const spawner = try ChildProcessSpawner.ChildProcessSpawner
+      try spawner.string(ChildProcess.make("unzip", ["-o", "-q", input, "data/tweets.js", "-d", directory]))
+      return try fs.readFileString(`${directory}/data/tweets.js`)
+    })
+  }
+  return try fs.readFileString(input)
+}
+
+effect function tweetsCommand(parsed: Parsed) {
+  const action = parsed.positionals[0] ?? "stats"
+  const corpusStore = try CorpusStore
+  switch (action) {
+    case "import": {
+      const input = parsed.positionals[1]
+      if (input === undefined) {
+        throw new UsageError({
+          message: "tweets import needs data/tweets.js, the archive zip, or the unzipped folder.",
+        })
+      }
+      const text = try readArchiveSource(input)
+      const posts = try parseArchive(text)
+      const now = try Clock.currentTimeMillis
+      const handle = flagString(parsed, "handle")
+      try corpusStore.save({
+        ...(handle === undefined ? {} : { handle: handle.replace(/^@/, "") }),
+        source: "archive",
+        importedAt: toIso(now),
+        posts,
+      })
+      const summary = stats(posts)
+      try Console.log(
+        `imported ${summary.total} posts (${summary.originals} originals, ${summary.replies} replies, ${summary.reposts} reposts, ${summary.exemplary} exemplary)`,
+      )
+      return 0
+    }
+    case "pull": {
+      const pulled = try pullOwnPosts(flagNumber(parsed, "limit") ?? 1000)
+      const now = try Clock.currentTimeMillis
+      try corpusStore.save({ handle: pulled.handle, source: "api", importedAt: toIso(now), posts: pulled.posts })
+      const summary = stats(pulled.posts)
+      try Console.log(
+        `pulled ${summary.total} posts for @${pulled.handle} (${summary.originals} originals, ${summary.exemplary} exemplary)`,
+      )
+      return 0
+    }
+    case "stats": {
+      const corpus = try corpusStore.load()
+      const summary = stats(corpus.posts)
+      if (summary.total === 0) {
+        try Console.log("The corpus is empty. Run tweets import <archive> or tweets pull.")
+        return 0
+      }
+      try Console.log(
+        `${summary.total} posts${
+          corpus.handle === undefined ? "" : ` for @${corpus.handle}`
+        } from ${corpus.source}, imported ${corpus.importedAt}`,
+      )
+      try Console.log(
+        `${summary.originals} originals, ${summary.replies} replies, ${summary.reposts} reposts, ${summary.exemplary} exemplary; median ${summary.medianLikes} likes, top ${summary.topLikes}`,
+      )
+      try Console.log("")
+      for (const example of topExamples(corpus.posts, 10)) try Console.log(`- ${example}`)
+      return 0
+    }
+    default:
+      throw new UsageError({ message: `tweets ${action} is not a command. Use import, pull or stats.` })
+  }
+}
+
+effect function voiceCommand(parsed: Parsed) {
+  const action = parsed.positionals[0] ?? "show"
+  const workspace = try (try WorkspaceStore).load()
+  switch (action) {
+    case "derive": {
+      const corpus = try (try CorpusStore).load()
+      const name = flagString(parsed, "name") ?? workspace.voice.name
+      const base = {
+        ...workspace.voice,
+        name,
+        ...(corpus.handle === undefined ? {} : { handle: `@${corpus.handle}` }),
+      }
+      const voice = try deriveVoice(base, corpus.posts, {
+        ...(flagNumber(parsed, "examples") === undefined ? {} : { examples: flagNumber(parsed, "examples") }),
+        model: workspace.settings.model,
+      })
+      try updateWorkspace((current) => ({ ...current, voice }))
+      const text = try Effect.try(() => JSON.stringify(voice, null, 2))
+      const out = flagString(parsed, "out")
+      if (out !== undefined) {
+        try (try FileSystem.FileSystem).writeFileString(out, `${text}\n`)
+        try Console.log(`wrote ${out}`)
+      }
+      try Console.log(text)
+      return 0
+    }
+    case "show": {
+      try Console.log(try Effect.try(() => JSON.stringify(workspace.voice, null, 2)))
+      return 0
+    }
+    default:
+      throw new UsageError({ message: `voice ${action} is not a command. Use derive or show.` })
+  }
+}
+
+effect function deckCommand(parsed: Parsed) {
+  const port = flagNumber(parsed, "port") ?? 4040
+  const fs = try FileSystem.FileSystem
+  const html = try fs.readFileString(`${packageRoot()}/src/deck/deck.html`)
+  const server = ExperimentalNodeHttpServer.layer({ port })
+  try Console.log(
+    `deck at http://localhost:${port} (${
+      flagBoolean(parsed, "live") ? "live: posting is real" : "dry run: nothing is posted"
+    }). ctrl-c to stop.`,
+  )
+  try Layer.launch(Layer.provide(HttpRouter.serve(app(html), { disableLogger: true }), server))
+  return 0
 }
 
 effect function daemonCommand(parsed: Parsed) {
@@ -343,6 +479,12 @@ effect function dispatch(parsed: Parsed) {
       return try postCommand(parsed)
     case "prompt":
       return try promptCommand()
+    case "tweets":
+      return try tweetsCommand(parsed)
+    case "voice":
+      return try voiceCommand(parsed)
+    case "deck":
+      return try deckCommand(parsed)
     case "help":
     case "--help":
     case "-h":

@@ -18,6 +18,23 @@ export X_HANDLE=yourhandle         # only for the URLs printed after posting
 
 Check the install with `npx fucorytweetlang help`.
 
+## Start with the person's own posts
+
+The voice is the biggest lever against slop, and the best voice comes from their real posts. Ask for the X archive (Settings → Your account → Download an archive of your data; it arrives as a zip within a day) or an `X_ACCESS_TOKEN`, then:
+
+```sh
+npx fucorytweetlang tweets import ~/Downloads/twitter-2026-11-30.zip --handle theirhandle   # or data/tweets.js, or the folder
+npx fucorytweetlang tweets pull --limit 1000                                                 # the API route instead
+npx fucorytweetlang tweets stats                                                             # what came in, and the ten best posts
+npx fucorytweetlang voice derive --name Will                                                 # Grok writes about / sounds like / never from the evidence
+```
+
+`voice derive` saves the voice into the workspace (`.fucory/workspace.json`), so `draft`, `run` and the deck use it without `--voice`. The corpus's best posts are added to every draft as examples automatically.
+
+## The deck
+
+`npx fucorytweetlang deck` serves a dashboard at http://localhost:4040. Columns: thoughts, drafts (text, seven scores, lint issues, verdict, fix, regenerate, edit, schedule, post), schedule, and the person's own posts by engagement. The agent panel edits the voice, the settings (model, variants, format, search, rubric gates) and the three system prompt templates (`{{voice}}`, `{{rules}}`, `{{format}}`, `{{banned}}`, `{{limit}}`, `{{dimensions}}`, `{{gate}}`), with regenerate to compare. Point the person at it when they want to steer the prompts themselves. Start it with `--live` only when they want the Post buttons to be real.
+
 ## The fastest path: shower thought to post
 
 ```sh
@@ -103,6 +120,10 @@ fucorytweetlang schedule cancel <id>
 fucorytweetlang publish-due [--live]
 fucorytweetlang daemon [--every 60] [--live]
 fucorytweetlang post "<post>" ["<post 2>" ...] [--live]
+fucorytweetlang tweets import <data/tweets.js | archive.zip | folder> [--handle you]
+fucorytweetlang tweets pull [--limit 1000] | stats
+fucorytweetlang voice derive [--name Will] [--examples 12] [--out voice.json] | show
+fucorytweetlang deck [--port 4040] [--live]
 fucorytweetlang prompt                                       # prints this file
 ```
 
@@ -112,8 +133,8 @@ Without `--live`, posting prints `[dry-run]` and nothing leaves the machine. Alw
 
 ## How to work
 
-1. Get the thought in the person's words. Do not polish it; the pipeline needs the raw idea.
-2. Build or load a voice. Ask for three to five of their real posts if you have none.
+1. Get their posts in first (`tweets import` or `tweets pull`), then `voice derive`. If they have no archive yet, ask for three to five real posts and write the voice by hand.
+2. Get the thought in the person's words. Do not polish it; the pipeline needs the raw idea.
 3. `draft` it. Read the scorecard, not just the text. If `slop` is above 1 or `specificity` below 4, the drafts lack a concrete anchor: ask the person for the number, the name, the thing that actually happened, and pass it as `--context`.
 4. `lint` any text a person hands you before scheduling it. Fix every `error`; weigh each `warning`.
 5. Schedule for when the audience is awake. Tuesday to Thursday mornings in the audience's zone do best in the data; weekend evenings do worst. Write the instant with an IANA zone.

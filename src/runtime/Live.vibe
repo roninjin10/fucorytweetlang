@@ -1,23 +1,28 @@
-// The production wiring: Grok over fetch, the file-backed schedule store, and
-// either a dry-run poster or the real X poster. Node's platform services sit
-// underneath so `.vibe` code never touches Node directly.
+// The production wiring: Grok over fetch, the file-backed stores, and either a
+// dry-run poster or the real X poster. Node's platform services sit underneath
+// so `.vibe` code never touches Node directly.
 
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { GrokLive } from "./Grok.vibe"
 import { DEFAULT_STORE_PATH, fileStore } from "./Store.vibe"
+import { corpusFile, DEFAULT_CORPUS_PATH, DEFAULT_WORKSPACE_PATH, workspaceFile } from "./Workspace.vibe"
 import { DryRunPoster, XLive } from "./X.vibe"
 
 export interface LiveOptions {
   readonly dryRun?: boolean
   readonly storePath?: string
+  readonly workspacePath?: string
+  readonly corpusPath?: string
 }
 
-// Everything `compose`, `enqueue` and `Poster.post` need.
+// Everything `compose`, the stores, the deck and `Poster.post` need.
 export function live(options: LiveOptions = {}) {
   const services = Layer.mergeAll(
     GrokLive,
     fileStore(options.storePath ?? DEFAULT_STORE_PATH),
+    workspaceFile(options.workspacePath ?? DEFAULT_WORKSPACE_PATH),
+    corpusFile(options.corpusPath ?? DEFAULT_CORPUS_PATH),
     options.dryRun === false ? XLive : DryRunPoster,
   )
-  return Layer.provideMerge(Layer.provide(services, FetchHttpClient.layer), NodeServices.layer)
+  return Layer.provideMerge(Layer.provideMerge(services, FetchHttpClient.layer), NodeServices.layer)
 }

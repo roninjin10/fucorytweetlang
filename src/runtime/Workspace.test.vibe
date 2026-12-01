@@ -1,0 +1,24 @@
+import { assert, it } from "@effect/vitest"
+import { render } from "../runtime/Prompts.vibe"
+import { EMPTY_WORKSPACE, freshId, memoryWorkspace, updateWorkspace, WorkspaceStore } from "./Workspace.vibe"
+
+it.effect("updates and reloads the workspace in memory", effect () => {
+  provide memoryWorkspace {
+    const loaded = try (try WorkspaceStore).load()
+    const changed = try updateWorkspace((workspace) => ({ ...workspace, voice: { ...workspace.voice, name: "Will" } }))
+    const again = try (try WorkspaceStore).load()
+    const id = try freshId("thought")
+    try Effect.try(() => {
+      assert.deepStrictEqual(loaded, EMPTY_WORKSPACE)
+      assert.strictEqual(changed.voice.name, "Will")
+      assert.strictEqual(again.voice.name, "Will")
+      assert.ok(id.startsWith("thought-"))
+    })
+  }
+})
+
+it.effect("renders prompt templates and leaves unknown placeholders alone", effect () => {
+  try Effect.try(() => {
+    assert.strictEqual(render("hi {{ name }}, {{other}}", { name: "Will" }), "hi Will, {{other}}")
+  })
+})

@@ -17,6 +17,7 @@ import type {
 } from "./Model.vibe"
 import { DEFAULT_STAGES, Draft as DraftSchema, gateFailures, Scorecard as ScorecardSchema, scoreOf } from "./Model.vibe"
 import {
+  DEFAULT_PROMPTS,
   DRAFT_SCHEMA,
   draftSystem,
   draftUser,
@@ -26,7 +27,13 @@ import {
   JUDGE_SCHEMA,
   judgeSystem,
   judgeUser,
+  type PromptSet,
 } from "./Prompts.vibe"
+
+export interface ComposeOptions {
+  // System prompt templates; the deck lets a person edit them.
+  readonly prompts?: PromptSet
+}
 
 export error ComposeError {
   stage: Stage
@@ -66,11 +73,11 @@ function feedbackOf(reports: ReadonlyArray<LintReport>): ReadonlyArray<string> {
   return out
 }
 
-effect function askDrafts(spec: TweetSpec, feedback: ReadonlyArray<string>) {
+effect function askDrafts(spec: TweetSpec, feedback: ReadonlyArray<string>, prompts: PromptSet) {
   const grok = try Grok
   const reply = try grok.complete({
     model: spec.model,
-    system: draftSystem(spec),
+    system: draftSystem(spec, prompts),
     user: draftUser(spec, spec.variants, feedback),
     schemaName: "drafts",
     schema: DRAFT_SCHEMA,
@@ -83,11 +90,11 @@ effect function askDrafts(spec: TweetSpec, feedback: ReadonlyArray<string>) {
   return decoded.candidates.filter((draft) => draft.posts.length > 0 && draft.posts.every((post) => post.trim() !== ""))
 }
 
-effect function askJudge(spec: TweetSpec, draft: Draft) {
+effect function askJudge(spec: TweetSpec, draft: Draft, prompts: PromptSet) {
   const grok = try Grok
   const reply = try grok.complete({
     model: spec.model,
-    system: judgeSystem(spec.voice, spec.rubric),
+    system: judgeSystem(spec.voice, spec.rubric, prompts),
     user: judgeUser(draft, spec),
     schemaName: "scorecard",
     schema: JUDGE_SCHEMA,
@@ -99,11 +106,11 @@ effect function askJudge(spec: TweetSpec, draft: Draft) {
   }
 }
 
-effect function askHumanize(spec: TweetSpec, candidate: Candidate) {
+effect function askHumanize(spec: TweetSpec, candidate: Candidate, prompts: PromptSet) {
   const grok = try Grok
   const reply = try grok.complete({
     model: spec.model,
-    system: humanizeSystem(spec),
+    system: humanizeSystem(spec, prompts),
     user: humanizeUser(candidate.draft, candidate.scorecard, feedbackOf([candidate.lint])),
     schemaName: "rewrite",
     schema: HUMANIZE_SCHEMA,
@@ -142,7 +149,8 @@ function withLint(spec: TweetSpec, draft: Draft, scorecard?: Scorecard): Candida
 }
 
 // Turn a spec into a result. Never publishes anything.
-export effect function compose(spec: TweetSpec) {
+export effect function compose(spec: TweetSpec, options: ComposeOptions = {}) {
+  const prompts = options.prompts ?? DEFAULT_PROMPTS
   const stages = spec.stages ?? DEFAULT_STAGES
   const has = (stage: Stage) => stages.includes(stage)
 
@@ -150,7 +158,7 @@ export effect function compose(spec: TweetSpec) {
   let candidates: ReadonlyArray<Candidate> = []
   let feedback: ReadonlyArray<string> = []
   for (const round of [1, 2]) {
-    const drafts = try askDrafts(spec, feedback)
+    const drafts = try askDrafts(spec, feedback, prompts)
     const linted = drafts.map((draft) => withLint(spec, draft))
     candidates = [...candidates, ...linted]
     if (!has("lint") || linted.some((candidate) => candidate.lint.ok) || round === 2) break
@@ -166,7 +174,7 @@ export effect function compose(spec: TweetSpec) {
   if (has("judge")) {
     const scored: Array<Candidate> = []
     for concurrent(3) (const candidate of pool) {
-      const scorecard = try askJudge(spec, candidate.draft)
+      const scorecard = try askJudge(spec, candidate.draft, prompts)
       scored.push({ ...candidate, scorecard })
     }
     judged = scored
@@ -177,9 +185,9 @@ export effect function compose(spec: TweetSpec) {
 
   // humanize the winner and keep the rewrite only if it is at least as good
   if (has("humanize")) {
-    const rewritten = try askHumanize(spec, best)
+    const rewritten = try askHumanize(spec, best, prompts)
     if (rewritten.posts.length === best.draft.posts.length) {
-      const scorecard = has("judge") ? try askJudge(spec, rewritten) : undefined
+      const scorecard = has("judge") ? try askJudge(spec, rewritten, prompts) : undefined
       const candidate = withLint(spec, rewritten, scorecard)
       const improved = candidate.lint.ok && (!has("judge") || overallOf(candidate) >= overallOf(best))
       if (improved) {

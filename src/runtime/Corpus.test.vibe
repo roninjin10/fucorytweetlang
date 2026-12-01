@@ -1,0 +1,121 @@
+import { assert, it } from "@effect/vitest"
+import {
+  ArchiveError,
+  exemplary,
+  parseArchive,
+  postFromApi,
+  stats,
+  topExamples,
+  voiceWithExamples,
+} from "./Corpus.vibe"
+import { DEFAULT_VOICE } from "./Model.vibe"
+
+const ARCHIVE = `window.YTD.tweets.part0 = [
+  {
+    "tweet": {
+      "id_str": "1",
+      "full_text": "spent 3 weeks making the compiler 40% faster. 38 of those points came from deleting one cache.",
+      "created_at": "Wed Oct 10 20:19:24 +0000 2018",
+      "favorite_count": "120",
+      "retweet_count": "9",
+      "entities": { "urls": [] }
+    }
+  },
+  {
+    "tweet": {
+      "id_str": "2",
+      "full_text": "RT @someone: a repost",
+      "created_at": "Thu Oct 11 20:19:24 +0000 2018",
+      "favorite_count": "0",
+      "retweet_count": "0"
+    }
+  },
+  {
+    "tweet": {
+      "id_str": "3",
+      "full_text": "@friend yes exactly",
+      "in_reply_to_status_id_str": "99",
+      "created_at": "Fri Oct 12 20:19:24 +0000 2018",
+      "favorite_count": "4",
+      "retweet_count": "0"
+    }
+  },
+  {
+    "tweet": {
+      "id_str": "4",
+      "full_text": "read the spec https://t.co/abc &amp; weep",
+      "created_at": "Sat Oct 13 20:19:24 +0000 2018",
+      "favorite_count": "40",
+      "retweet_count": "1",
+      "entities": { "urls": [{ "url": "https://t.co/abc", "expanded_url": "https://vibelang.sh/spec" }] }
+    }
+  },
+  {
+    "tweet": {
+      "id_str": "5",
+      "full_text": "every DSL is a confession about what the team couldn't agree on in plain code.",
+      "created_at": "Sun Oct 14 20:19:24 +0000 2018",
+      "favorite_count": "300",
+      "retweet_count": "40"
+    }
+  }
+]`
+
+it.effect("parses an archive, expands links and classifies posts", effect () => {
+  const posts = try parseArchive(ARCHIVE)
+  try Effect.try(() => {
+    assert.strictEqual(posts.length, 5)
+    assert.strictEqual(posts[0]?.createdAt, "2018-10-10T20:19:24.000Z")
+    assert.strictEqual(posts[0]?.likes, 120)
+    assert.strictEqual(posts[1]?.isRepost, true)
+    assert.strictEqual(posts[2]?.isReply, true)
+    assert.strictEqual(posts[3]?.text, "read the spec https://vibelang.sh/spec & weep")
+    const summary = stats(posts)
+    assert.strictEqual(summary.originals, 3)
+    assert.strictEqual(summary.replies, 1)
+    assert.strictEqual(summary.reposts, 1)
+    assert.strictEqual(summary.topLikes, 300)
+    assert.strictEqual(summary.firstAt, "2018-10-10T20:19:24.000Z")
+  })
+})
+
+it.effect("picks exemplary posts by engagement, skipping links, replies and reposts", effect () => {
+  const posts = try parseArchive(ARCHIVE)
+  try Effect.try(() => {
+    assert.deepStrictEqual(exemplary(posts).map((post) => post.id), ["5", "1"])
+    assert.strictEqual(
+      topExamples(posts, 1)[0],
+      "every DSL is a confession about what the team couldn't agree on in plain code.",
+    )
+    const voice = voiceWithExamples({ ...DEFAULT_VOICE, examples: ["hand written"] }, posts, 3)
+    assert.deepStrictEqual(voice.examples, [
+      "hand written",
+      "every DSL is a confession about what the team couldn't agree on in plain code.",
+      "spent 3 weeks making the compiler 40% faster. 38 of those points came from deleting one cache.",
+    ])
+  })
+})
+
+it.effect("reads API items", effect () => {
+  try Effect.try(() => {
+    const post = postFromApi({
+      id: "9",
+      text: "hello",
+      created_at: "2026-11-30T10:00:00.000Z",
+      public_metrics: { like_count: 5, retweet_count: 1, reply_count: 2 },
+      referenced_tweets: [{ type: "replied_to", id: "8" }],
+    })
+    assert.strictEqual(post?.likes, 5)
+    assert.strictEqual(post?.isReply, true)
+    assert.strictEqual(postFromApi({ nope: true }), undefined)
+  })
+})
+
+it.effect("rejects files that are not archives", effect () => {
+  const failure = parseArchive("not an archive") catch (error) => error
+  const broken = parseArchive("window.YTD.tweets.part0 = [ { broken") catch (error) => error
+  try Effect.try(() => {
+    assert.ok(failure instanceof ArchiveError)
+    assert.ok(broken instanceof ArchiveError)
+  })
+})

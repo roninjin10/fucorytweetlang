@@ -1,0 +1,90 @@
+// Turns your own posts into a voice. The top posts become the examples the
+// model imitates and the judge scores against; Grok reads them and writes the
+// `about`, `sounds like` and `never` lines from evidence rather than taste.
+
+import type { Post } from "./Corpus.vibe"
+import { exemplary, topExamples } from "./Corpus.vibe"
+import { Grok, GrokError } from "./Grok.vibe"
+import type { Voice } from "./Model.vibe"
+
+export error DeriveError {
+  reason: string
+  get message(): string {
+    return this.reason
+  }
+}
+
+schema DerivedVoice {
+  about: string
+  soundsLike: string
+  never: ReadonlyArray<string>
+}
+
+const DERIVE_SCHEMA = {
+  type: "object",
+  properties: {
+    about: { type: "string" },
+    soundsLike: { type: "string" },
+    never: { type: "array", items: { type: "string" } },
+  },
+  required: ["about", "soundsLike", "never"],
+  additionalProperties: false,
+} as const
+
+export const DERIVE_SYSTEM = [
+  "You are profiling a writer from their own posts on X so that a model can draft in their voice. Work only from the evidence in the posts.",
+  "Return `about`: two plain sentences on what this person builds, does and posts about, with the specifics the posts show (projects, tools, numbers).",
+  "Return `soundsLike`: one line describing the register and rhythm, as a reader would describe it to a friend (case, sentence length, dryness, how claims are made, what gets a laugh).",
+  "Return `never`: five to eight things this writer never does, read from the posts (for example: hashtags, emoji, announcement voice, hedging, questions to the audience, threads, exclamation marks). Each a short noun phrase.",
+  "No flattery, no adjectives like 'thought leader' or 'passionate', nothing the posts do not support.",
+].join("\n")
+
+export interface DeriveOptions {
+  readonly examples?: number
+  readonly evidence?: number
+  readonly model?: string
+}
+
+// A voice built from the corpus. Keeps the base voice's name and any `never`
+// lines a person wrote; replaces `about`, `soundsLike` and the examples.
+export effect function deriveVoice(base: Voice, posts: ReadonlyArray<Post>, options: DeriveOptions = {}) {
+  const evidence = exemplary(posts).slice(0, options.evidence ?? 40)
+  if (evidence.length === 0) {
+    throw new DeriveError({
+      reason: "The corpus has no original posts to learn from. Import an archive or pull from the API first.",
+    })
+  }
+  const grok = try Grok
+  const reply = try grok.complete({
+    model: options.model ?? "grok-4.7",
+    system: DERIVE_SYSTEM,
+    user: [
+      `Writer: ${base.name}${base.handle === undefined ? "" : ` (${base.handle})`}.`,
+      `${evidence.length} of their most engaged original posts, best first, with likes and reposts:`,
+      "",
+      ...evidence.map((post) => `[${post.likes} likes, ${post.reposts} reposts] ${post.text}`),
+    ].join("\n"),
+    schemaName: "voice",
+    schema: DERIVE_SCHEMA,
+    search: [],
+    effort: "medium",
+  })
+  const derived = Schema.decodeUnknownEffect(DerivedVoice)(reply.json) catch effect (error) => {
+    throw new DeriveError({ reason: `The model returned an unexpected shape: ${String(error)}` })
+  }
+  const never = [...base.never]
+  for (const item of derived.never) {
+    const clean = item.trim().replace(/\.$/, "")
+    if (clean !== "" && !never.some((existing) => existing.toLowerCase() === clean.toLowerCase())) never.push(clean)
+  }
+  return {
+    name: base.name,
+    ...(base.handle === undefined ? {} : { handle: base.handle }),
+    about: derived.about.trim(),
+    soundsLike: derived.soundsLike.trim(),
+    never,
+    examples: topExamples(posts, options.examples ?? 12),
+  } satisfies Voice
+}
+
+export type { GrokError }

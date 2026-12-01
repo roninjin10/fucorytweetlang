@@ -8,6 +8,20 @@ import type { Draft, Rubric, Scorecard, TweetSpec, Voice } from "./Model.vibe"
 import { DIMENSIONS } from "./Model.vibe"
 import { ENGAGEMENT_BAIT, SLOP_PHRASES, SLOP_WORDS } from "./Lint.vibe"
 
+// The three system prompts as templates. `{{voice}}`, `{{rules}}`, `{{format}}`,
+// `{{banned}}`, `{{dimensions}}`, `{{gate}}` and `{{limit}}` are filled at run
+// time. The deck lets a person edit these and regenerate.
+export schema PromptSet {
+  draft: string
+  judge: string
+  humanize: string
+}
+
+// Fills `{{name}}` placeholders; unknown placeholders are left in place.
+export function render(template: string, variables: Readonly<Record<string, string>>): string {
+  return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (match: string, key: string) => variables[key] ?? match)
+}
+
 function bullet(items: ReadonlyArray<string>): string {
   return items.map((item) => `- ${item}`).join("\n")
 }
@@ -38,26 +52,41 @@ export const CRAFT_RULES: ReadonlyArray<string> = [
   "Humour only as a byproduct of a true observation. Never label a joke.",
 ]
 
-export function draftSystem(spec: TweetSpec): string {
-  const format = spec.format === "thread"
+export const DRAFT_TEMPLATE = `{{voice}}
+
+Rules, in priority order:
+{{rules}}
+
+{{format}}
+
+{{banned}}`
+
+export function draftFormat(spec: TweetSpec): string {
+  return spec.format === "thread"
     ? `Format: a thread of ${
       spec.posts ?? 4
     } posts. The first post must stand alone and carry the whole claim. Each later post adds one concrete support. Each post fits ${spec.max} weighted characters.`
     : spec.format === "long"
     ? `Format: one long post of at most ${spec.max} weighted characters that a reader finishes. Plain paragraphs, no headings.`
     : `Format: one post of at most ${spec.max} weighted characters. Aim well under the limit; the best posts are one or two lines.`
+}
+
+export function bannedBlock(): string {
   return [
-    voiceBlock(spec.voice),
-    "",
-    "Rules, in priority order:",
-    bullet(CRAFT_RULES),
-    "",
-    format,
-    "",
     `Stock phrases that disqualify a draft on sight: ${SLOP_PHRASES.slice(0, 24).join("; ")}.`,
     `Vocabulary that disqualifies a draft on sight: ${SLOP_WORDS.slice(0, 30).join(", ")}.`,
     `Engagement bait that disqualifies a draft on sight: ${ENGAGEMENT_BAIT.slice(0, 12).join("; ")}.`,
   ].join("\n")
+}
+
+export function draftSystem(spec: TweetSpec, prompts: PromptSet = DEFAULT_PROMPTS): string {
+  return render(prompts.draft, {
+    voice: voiceBlock(spec.voice),
+    rules: bullet(CRAFT_RULES),
+    format: draftFormat(spec),
+    banned: bannedBlock(),
+    limit: String(spec.max),
+  })
 }
 
 export function draftUser(spec: TweetSpec, variants: number, lintFeedback: ReadonlyArray<string> = []): string {
@@ -96,29 +125,34 @@ export const DRAFT_SCHEMA = {
   additionalProperties: false,
 } as const
 
-export function judgeSystem(voice: Voice, rubric: Rubric): string {
-  return [
-    "You are a ruthless editor scoring one candidate post before it may publish. You have read Paul Graham on useful writing, Julian Shapiro on novelty, Nicolas Cole on first sentences and the open-sourced X ranking weights. You have no patience for machine-written text.",
-    "",
-    voiceBlock(voice),
-    "",
-    "Score every dimension 1 to 5:",
-    bullet([
-      "specificity: 5 = two or more concrete anchors (numbers, names, nouns a stranger could check). 1 = all abstractions.",
-      "hook: 5 = the first clause is the point and is quotable alone. 1 = preamble, label or throat-clearing before the point.",
-      "insight: 5 = a reader who thinks about this a lot is surprised, or would screenshot the articulation. 1 = said a million times.",
-      "voice: 5 = indistinguishable from the examples; spoken rhythm, earned first-person claim. 1 = brand account or model register.",
-      "clarity: 5 = one idea, no word removable without loss. 1 = two ideas or padding.",
-      "slop: 1 = no machine tells at all. 3 = two tells. 5 = unmistakably generated (contrast construction, em dash, hashtag, rule of three, trailing -ing clause, question ending, solicitation).",
-    ]),
-    "overall is your publish judgement, 1 to 5, not an average. A 4 means the author would post it as is. A 5 means it is the best thing they posted this month.",
-    "",
-    `The gate this post must pass: ${
-      rubric.gates.map((gate) => `${gate.dimension} ${gate.op} ${gate.value}`).join(", ")
-    }.`,
-    "",
-    "Also return `strongestLine` (the single best line, verbatim) and `fix` (one concrete rewrite instruction that fixes the weakest dimension only; empty string if nothing to fix). Verdict is publish, revise or kill.",
-  ].join("\n")
+export const JUDGE_TEMPLATE =
+  `You are a ruthless editor scoring one candidate post before it may publish. You have read Paul Graham on useful writing, Julian Shapiro on novelty, Nicolas Cole on first sentences and the open-sourced X ranking weights. You have no patience for machine-written text.
+
+{{voice}}
+
+Score every dimension 1 to 5:
+{{dimensions}}
+overall is your publish judgement, 1 to 5, not an average. A 4 means the author would post it as is. A 5 means it is the best thing they posted this month.
+
+The gate this post must pass: {{gate}}.
+
+Also return \`strongestLine\` (the single best line, verbatim) and \`fix\` (one concrete rewrite instruction that fixes the weakest dimension only; empty string if nothing to fix). Verdict is publish, revise or kill.`
+
+export const DIMENSION_GUIDE: ReadonlyArray<string> = [
+  "specificity: 5 = two or more concrete anchors (numbers, names, nouns a stranger could check). 1 = all abstractions.",
+  "hook: 5 = the first clause is the point and is quotable alone. 1 = preamble, label or throat-clearing before the point.",
+  "insight: 5 = a reader who thinks about this a lot is surprised, or would screenshot the articulation. 1 = said a million times.",
+  "voice: 5 = indistinguishable from the examples; spoken rhythm, earned first-person claim. 1 = brand account or model register.",
+  "clarity: 5 = one idea, no word removable without loss. 1 = two ideas or padding.",
+  "slop: 1 = no machine tells at all. 3 = two tells. 5 = unmistakably generated (contrast construction, em dash, hashtag, rule of three, trailing -ing clause, question ending, solicitation).",
+]
+
+export function judgeSystem(voice: Voice, rubric: Rubric, prompts: PromptSet = DEFAULT_PROMPTS): string {
+  return render(prompts.judge, {
+    voice: voiceBlock(voice),
+    dimensions: bullet(DIMENSION_GUIDE),
+    gate: rubric.gates.map((gate) => `${gate.dimension} ${gate.op} ${gate.value}`).join(", "),
+  })
 }
 
 export function judgeUser(draft: Draft, spec: TweetSpec): string {
@@ -155,17 +189,24 @@ export const JUDGE_SCHEMA = {
   additionalProperties: false,
 } as const
 
-export function humanizeSystem(spec: TweetSpec): string {
-  return [
-    voiceBlock(spec.voice),
-    "",
-    "You are doing the last pass a careful writer does before posting: reading it out loud and fixing what sounds written. Keep the idea, the angle and the strongest line exactly. Make it sound like the examples. Cut every word that can go. Apply the editor's fix if one is given.",
-    "",
-    bullet(CRAFT_RULES),
-    "",
-    `Each post must fit ${spec.max} weighted characters. Return the same number of posts.`,
-  ].join("\n")
+export const HUMANIZE_TEMPLATE = `{{voice}}
+
+You are doing the last pass a careful writer does before posting: reading it out loud and fixing what sounds written. Keep the idea, the angle and the strongest line exactly. Make it sound like the examples. Cut every word that can go. Apply the editor's fix if one is given.
+
+{{rules}}
+
+Each post must fit {{limit}} weighted characters. Return the same number of posts.`
+
+export function humanizeSystem(spec: TweetSpec, prompts: PromptSet = DEFAULT_PROMPTS): string {
+  return render(prompts.humanize, {
+    voice: voiceBlock(spec.voice),
+    rules: bullet(CRAFT_RULES),
+    limit: String(spec.max),
+    format: draftFormat(spec),
+  })
 }
+
+export const DEFAULT_PROMPTS: PromptSet = { draft: DRAFT_TEMPLATE, judge: JUDGE_TEMPLATE, humanize: HUMANIZE_TEMPLATE }
 
 export function humanizeUser(
   draft: Draft,

@@ -1,0 +1,66 @@
+// Reads your own posts from the X API: `GET /2/users/me`, then
+// `GET /2/users/:id/tweets` with public metrics, page by page. Needs
+// `X_ACCESS_TOKEN` with `tweet.read` and `users.read`. Billed by X as owned
+// reads, a tenth of a cent per post.
+
+import type { Post } from "./Corpus.vibe"
+import { postFromApi } from "./Corpus.vibe"
+import { PostError, X_API } from "./X.vibe"
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+export interface Pulled {
+  readonly handle: string
+  readonly posts: ReadonlyArray<Post>
+}
+
+effect function getJson(client: HttpClient.HttpClient, token: string, url: string) {
+  const response = try client.execute(HttpClientRequest.bearerToken(HttpClientRequest.get(url), token))
+  return try response.json
+}
+
+// Pulls up to `limit` of the authenticated user's posts, newest first.
+export effect function pullOwnPosts(limit: number = 1000) {
+  return effect {
+    const client = HttpClient.filterStatusOk(try HttpClient.HttpClient)
+    const redacted = Config.Redacted("X_ACCESS_TOKEN") catch effect () => {
+      throw new PostError({
+        reason: "X_ACCESS_TOKEN is not set. Pulling needs an OAuth 2.0 user token with tweet.read and users.read.",
+      })
+    }
+    const token = try Effect.try(() => Redacted.value(redacted))
+    const me = try getJson(client, token, `${X_API}/users/me`)
+    const data = isRecord(me) && isRecord(me["data"]) ? me["data"] : {}
+    const id = typeof data["id"] === "string" ? data["id"] : undefined
+    const handle = typeof data["username"] === "string" ? data["username"] : "me"
+    if (id === undefined) throw new PostError({ reason: "X returned no user id for the token." })
+    const posts: Array<Post> = []
+    let next: string | undefined
+    while (posts.length < limit) {
+      const pageSize = Math.min(100, Math.max(5, limit - posts.length))
+      const query = [
+        `max_results=${pageSize}`,
+        "tweet.fields=created_at,public_metrics,referenced_tweets",
+        ...(next === undefined ? [] : [`pagination_token=${next}`]),
+      ].join("&")
+      const page = try getJson(client, token, `${X_API}/users/${id}/tweets?${query}`)
+      const items = isRecord(page) && Array.isArray(page["data"]) ? page["data"] : []
+      for (const item of items) {
+        const post = postFromApi(item)
+        if (post !== undefined) posts.push(post)
+      }
+      const meta = isRecord(page) && isRecord(page["meta"]) ? page["meta"] : {}
+      next = typeof meta["next_token"] === "string" ? meta["next_token"] : undefined
+      if (next === undefined || items.length === 0) break
+    }
+    return { handle, posts } satisfies Pulled
+  } catch effect (error) => {
+    if (error instanceof PostError) throw error
+    const reason = typeof error === "object" && error !== null && "message" in error
+      ? String(error.message)
+      : String(error)
+    throw new PostError({ reason })
+  }
+}

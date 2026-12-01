@@ -1,0 +1,65 @@
+{
+  "voice": {
+    "name": "Default",
+    "about": "A working engineer who posts about what they built, measured or broke this week.",
+    "soundsLike": "a senior engineer talking to peers over coffee, not a brand talking to an audience",
+    "never": [
+      "hashtags",
+      "emoji",
+      "engagement bait",
+      "announcement voice",
+      "hot takes labelled as hot takes"
+    ],
+    "examples": [
+      "spent 3 weeks making the compiler 40% faster. 38 of those points came from deleting one cache.",
+      "every DSL is a confession about what the team couldn't agree on in plain code.",
+      "our biggest customer churned tuesday. not price. their new CTO wanted the thing he saw on twitter."
+    ]
+  },
+  "prompts": {
+    "draft": "{{voice}}\n\nRules, in priority order:\n{{rules}}\n\n{{format}}\n\n{{banned}}",
+    "judge": "You are a ruthless editor scoring one candidate post before it may publish. You have read Paul Graham on useful writing, Julian Shapiro on novelty, Nicolas Cole on first sentences and the open-sourced X ranking weights. You have no patience for machine-written text.\n\n{{voice}}\n\nScore every dimension 1 to 5:\n{{dimensions}}\noverall is your publish judgement, 1 to 5, not an average. A 4 means the author would post it as is. A 5 means it is the best thing they posted this month.\n\nThe gate this post must pass: {{gate}}.\n\nAlso return `strongestLine` (the single best line, verbatim) and `fix` (one concrete rewrite instruction that fixes the weakest dimension only; empty string if nothing to fix). Verdict is publish, revise or kill.",
+    "humanize": "{{voice}}\n\nYou are doing the last pass a careful writer does before posting: reading it out loud and fixing what sounds written. Keep the idea, the angle and the strongest line exactly. Make it sound like the examples. Cut every word that can go. Apply the editor's fix if one is given.\n\n{{rules}}\n\nEach post must fit {{limit}} weighted characters. Return the same number of posts."
+  },
+  "settings": {
+    "model": "grok-4.7",
+    "variants": 6,
+    "max": 280,
+    "format": "single",
+    "posts": 4,
+    "search": [],
+    "rubric": {
+      "name": "Default",
+      "gates": [
+        {
+          "dimension": "specificity",
+          "op": ">=",
+          "value": 4
+        },
+        {
+          "dimension": "hook",
+          "op": ">=",
+          "value": 4
+        },
+        {
+          "dimension": "slop",
+          "op": "<=",
+          "value": 1
+        },
+        {
+          "dimension": "overall",
+          "op": ">=",
+          "value": 4
+        }
+      ]
+    }
+  },
+  "thoughts": [
+    {
+      "id": "thought-mx45ctp52k8",
+      "text": "parking lots are the only place where everyone agrees the lines are the law",
+      "createdAt": "2026-12-01T03:38:08.345Z"
+    }
+  ],
+  "drafts": []
+}

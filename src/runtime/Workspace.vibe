@@ -1,0 +1,198 @@
+// What the deck edits: the voice, the prompt templates, the settings every new
+// draft starts from, the thoughts waiting to be composed, and the drafts with
+// their scorecards. Persisted as `.fucory/workspace.json`; the corpus of your
+// own posts lives beside it in `.fucory/corpus.json`.
+
+import { Corpus as CorpusSchema, EMPTY_CORPUS } from "./Corpus.vibe"
+import type { Corpus } from "./Corpus.vibe"
+import type { ComposeResult, Rubric, SearchSource, Voice } from "./Model.vibe"
+import {
+  ComposeResult as ComposeResultSchema,
+  DEFAULT_MODEL,
+  DEFAULT_RUBRIC,
+  DEFAULT_VOICE,
+  Rubric as RubricSchema,
+  Voice as VoiceSchema,
+} from "./Model.vibe"
+import type { PromptSet } from "./Prompts.vibe"
+import { DEFAULT_PROMPTS, PromptSet as PromptSetSchema } from "./Prompts.vibe"
+import { StoreError } from "./Store.vibe"
+
+export schema ThoughtEntry {
+  id: string
+  text: string
+  context?: string
+  createdAt: string
+}
+
+export schema DraftStatus = "candidate" | "scheduled" | "posted" | "discarded"
+
+export schema DraftRecord {
+  id: string
+  thoughtId: string
+  createdAt: string
+  status: DraftStatus
+  result: ComposeResultSchema
+  scheduledId?: string
+}
+
+export schema DeckSettings {
+  model: string
+  variants: Schema.Int
+  max: Schema.Int
+  format: "single" | "thread" | "long"
+  posts: Schema.Int
+  search: ReadonlyArray<"x" | "web">
+  rubric: RubricSchema
+}
+
+export schema Workspace {
+  voice: VoiceSchema
+  prompts: PromptSetSchema
+  settings: DeckSettings
+  thoughts: ReadonlyArray<ThoughtEntry>
+  drafts: ReadonlyArray<DraftRecord>
+}
+
+export const DEFAULT_SETTINGS: DeckSettings = {
+  model: DEFAULT_MODEL,
+  variants: 6,
+  max: 280,
+  format: "single",
+  posts: 4,
+  search: [],
+  rubric: DEFAULT_RUBRIC,
+}
+
+export const EMPTY_WORKSPACE: Workspace = {
+  voice: DEFAULT_VOICE,
+  prompts: DEFAULT_PROMPTS,
+  settings: DEFAULT_SETTINGS,
+  thoughts: [],
+  drafts: [],
+}
+
+export service WorkspaceStore {
+  load(): Workspace!StoreError
+  save(workspace: Workspace): void!StoreError
+}
+
+export service CorpusStore {
+  load(): Corpus!StoreError
+  save(corpus: Corpus): void!StoreError
+}
+
+export const DEFAULT_WORKSPACE_PATH = ".fucory/workspace.json"
+export const DEFAULT_CORPUS_PATH = ".fucory/corpus.json"
+
+function describeFailure(error: unknown): string {
+  return typeof error === "object" && error !== null && "message" in error && typeof error.message === "string"
+    ? error.message
+    : String(error)
+}
+
+// A JSON file that decodes to `schema`, with `fallback` when it does not exist yet.
+effect function readJson<A>(fs: FileSystem.FileSystem, path: string, schema: Schema.Codec<A>, fallback: A) {
+  return effect {
+    const exists = try fs.exists(path)
+    if (!exists) return fallback
+    const text = try fs.readFileString(path)
+    if (text.trim() === "") return fallback
+    const raw = try Effect.try(() => JSON.parse(text))
+    return try Schema.decodeUnknownEffect(schema)(raw)
+  } catch effect (error) => {
+    throw new StoreError({ path, reason: describeFailure(error) })
+  }
+}
+
+effect function writeJson(fs: FileSystem.FileSystem, pathService: Path.Path, path: string, value: unknown) {
+  return effect {
+    try fs.makeDirectory(pathService.dirname(path), { recursive: true })
+    const text = try Effect.try(() => JSON.stringify(value, null, 2))
+    try fs.writeFileString(path, `${text}\n`)
+  } catch effect (error) => {
+    throw new StoreError({ path, reason: describeFailure(error) })
+  }
+}
+
+export function workspaceFile(path: string = DEFAULT_WORKSPACE_PATH) {
+  return Layer.effect(
+    WorkspaceStore,
+    effect {
+      const fs = try FileSystem.FileSystem
+      const pathService = try Path.Path
+      return {
+        effect load() {
+          return try readJson(fs, path, Workspace, EMPTY_WORKSPACE)
+        },
+        effect save(workspace) {
+          try writeJson(fs, pathService, path, workspace)
+        },
+      }
+    },
+  )
+}
+
+export function corpusFile(path: string = DEFAULT_CORPUS_PATH) {
+  return Layer.effect(
+    CorpusStore,
+    effect {
+      const fs = try FileSystem.FileSystem
+      const pathService = try Path.Path
+      return {
+        effect load() {
+          return try readJson(fs, path, CorpusSchema, EMPTY_CORPUS)
+        },
+        effect save(corpus) {
+          try writeJson(fs, pathService, path, corpus)
+        },
+      }
+    },
+  )
+}
+
+export const memoryWorkspace = Layer.effect(
+  WorkspaceStore,
+  effect {
+    const ref = try Ref.make<Workspace>(EMPTY_WORKSPACE)
+    return {
+      effect load() {
+        return try Ref.get(ref)
+      },
+      effect save(workspace) {
+        try Ref.set(ref, workspace)
+      },
+    }
+  },
+)
+
+export const memoryCorpus = Layer.effect(
+  CorpusStore,
+  effect {
+    const ref = try Ref.make<Corpus>(EMPTY_CORPUS)
+    return {
+      effect load() {
+        return try Ref.get(ref)
+      },
+      effect save(corpus) {
+        try Ref.set(ref, corpus)
+      },
+    }
+  },
+)
+
+// Applies `change` to the stored workspace and saves it.
+export effect function updateWorkspace(change: (workspace: Workspace) => Workspace) {
+  const store = try WorkspaceStore
+  const next = change(try store.load())
+  try store.save(next)
+  return next
+}
+
+export effect function freshId(prefix: string) {
+  const millis = try Clock.currentTimeMillis
+  const noise = try Random.nextIntBetween(1000, 9999)
+  return `${prefix}-${millis.toString(36)}${noise.toString(36)}`
+}
+
+export type { ComposeResult, PromptSet, Rubric, SearchSource, Voice }

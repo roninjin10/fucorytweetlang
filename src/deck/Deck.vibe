@@ -1,0 +1,418 @@
+// The deck: an HTTP server with a JSON API over the workspace, the corpus, the
+// schedule and the compose pipeline, plus the single page in `deck.html`.
+// Every route is an Effect over the runtime services, so the same handlers run
+// against memory stores and a scripted model in tests.
+
+import { compose, formatResult } from "../runtime/Compose.vibe"
+import { parseArchive, stats, topExamples, voiceWithExamples } from "../runtime/Corpus.vibe"
+import { deriveVoice } from "../runtime/Derive.vibe"
+import { lint } from "../runtime/Lint.vibe"
+import type { ScheduledPost, TweetSpec } from "../runtime/Model.vibe"
+import { Voice as VoiceSchema } from "../runtime/Model.vibe"
+import { DEFAULT_PROMPTS, PromptSet as PromptSetSchema } from "../runtime/Prompts.vibe"
+import { publishDue } from "../runtime/Publish.vibe"
+import { pullOwnPosts } from "../runtime/Pull.vibe"
+import { parseInstant, toIso } from "../runtime/Schedule.vibe"
+import { enqueue, nextId, ScheduleStore, update } from "../runtime/Store.vibe"
+import {
+  CorpusStore,
+  DeckSettings as DeckSettingsSchema,
+  type DraftRecord,
+  freshId,
+  type ThoughtEntry,
+  updateWorkspace,
+  type Workspace,
+  WorkspaceStore,
+} from "../runtime/Workspace.vibe"
+import { Poster } from "../runtime/X.vibe"
+
+export error DeckError {
+  status: number
+  reason: string
+  get message(): string {
+    return this.reason
+  }
+}
+
+function describeFailure(error: unknown): string {
+  if (typeof error === "object" && error !== null) {
+    const record = error as Record<string, unknown>
+    for (const key of ["message", "reason"]) {
+      const value = record[key]
+      if (typeof value === "string" && value !== "") return value
+    }
+    if (typeof record["_tag"] === "string") return record["_tag"]
+  }
+  return String(error)
+}
+
+// Runs a handler and turns any failure into a JSON error response.
+effect function reply<A, E, R>(program: A!E!R) {
+  return effect {
+    const value = try program
+    return try HttpServerResponse.json(value)
+  } catch effect (error) => {
+    const status = error instanceof DeckError ? error.status : error instanceof Schema.SchemaError ? 400 : 500
+    return try HttpServerResponse.json({ error: describeFailure(error) }, { status })
+  }
+}
+
+schema ThoughtBody {
+  text: string
+  context?: string
+}
+
+schema ComposeBody {
+  thoughtId: string
+  variants?: Schema.Int
+  format?: "single" | "thread" | "long"
+}
+
+schema ScheduleBody {
+  at: string
+}
+
+schema PostsBody {
+  posts: ReadonlyArray<string>
+}
+
+schema ImportBody {
+  text: string
+  handle?: string
+}
+
+schema IdParams {
+  id: string
+}
+
+// Everything the page needs in one call.
+effect function state() {
+  const workspace = try (try WorkspaceStore).load()
+  const corpus = try (try CorpusStore).load()
+  const schedule = try (try ScheduleStore).all()
+  const now = try Clock.currentTimeMillis
+  return {
+    now: toIso(now),
+    workspace,
+    corpus: {
+      ...(corpus.handle === undefined ? {} : { handle: corpus.handle }),
+      source: corpus.source,
+      importedAt: corpus.importedAt,
+      stats: stats(corpus.posts),
+      examples: topExamples(corpus.posts, 12),
+    },
+    schedule,
+    defaults: { prompts: DEFAULT_PROMPTS },
+  }
+}
+
+export function specFor(
+  workspace: Workspace,
+  thought: ThoughtEntry,
+  examples: ReadonlyArray<string>,
+  body: typeof ComposeBody.Type,
+): TweetSpec {
+  const settings = workspace.settings
+  const format = body.format ?? settings.format
+  const voice = voiceWithExamples(workspace.voice, [], 12)
+  const merged = examples.length === 0
+    ? voice
+    : {
+      ...voice,
+      examples: [...voice.examples, ...examples.filter((example) => !voice.examples.includes(example))].slice(0, 16),
+    }
+  return {
+    name: thought.id,
+    thought: thought.context === undefined
+      ? { name: thought.id, text: thought.text }
+      : { name: thought.id, text: thought.text, context: thought.context },
+    voice: merged,
+    format,
+    max: format === "long" ? Math.max(settings.max, 25000) : settings.max,
+    variants: body.variants ?? settings.variants,
+    rubric: settings.rubric,
+    model: settings.model,
+    search: settings.search,
+    posts: settings.posts,
+  }
+}
+
+effect function composeThought(body: typeof ComposeBody.Type) {
+  const workspace = try (try WorkspaceStore).load()
+  const thought = workspace.thoughts.find((entry) => entry.id === body.thoughtId)
+  if (thought === undefined) throw new DeckError({ status: 404, reason: `No thought ${body.thoughtId}.` })
+  const corpus = try (try CorpusStore).load()
+  const spec = specFor(workspace, thought, topExamples(corpus.posts, 12), body)
+  const result = try compose(spec, { prompts: workspace.prompts })
+  const id = try freshId("draft")
+  const now = try Clock.currentTimeMillis
+  const record: DraftRecord = { id, thoughtId: thought.id, createdAt: toIso(now), status: "candidate", result }
+  try updateWorkspace((current) => ({ ...current, drafts: [record, ...current.drafts] }))
+  return record
+}
+
+effect function draftById(id: string) {
+  const workspace = try (try WorkspaceStore).load()
+  const draft = workspace.drafts.find((entry) => entry.id === id)
+  if (draft === undefined) throw new DeckError({ status: 404, reason: `No draft ${id}.` })
+  return draft
+}
+
+effect function setDraft(next: DraftRecord) {
+  try updateWorkspace((current) => ({
+    ...current,
+    drafts: current.drafts.map((draft) => (draft.id === next.id ? next : draft)),
+  }))
+  return next
+}
+
+// Replaces a draft's text by hand and re-lints it; the scorecard is dropped
+// because it no longer describes the text.
+effect function editDraft(id: string, posts: ReadonlyArray<string>) {
+  const draft = try draftById(id)
+  const workspace = try (try WorkspaceStore).load()
+  const best = draft.result.best
+  if (best === undefined) throw new DeckError({ status: 409, reason: "This draft has no text to edit." })
+  const report = lint(posts, { max: workspace.settings.max, voice: workspace.voice })
+  const candidate = { draft: { angle: best.draft.angle, posts }, lint: report }
+  return try setDraft({
+    ...draft,
+    result: {
+      ...draft.result,
+      best: candidate,
+      passed: report.ok,
+      failures: [],
+      candidates: [candidate, ...draft.result.candidates],
+    },
+  })
+}
+
+effect function scheduleDraft(id: string, at: string) {
+  const draft = try draftById(id)
+  const best = draft.result.best
+  if (best === undefined) throw new DeckError({ status: 409, reason: "This draft has nothing to schedule." })
+  if (!best.lint.ok) throw new DeckError({ status: 409, reason: "The draft fails the linter. Edit it first." })
+  const instant = try parseInstant(at)
+  const scheduledId = try nextId(draft.thoughtId)
+  const now = try Clock.currentTimeMillis
+  const post: ScheduledPost = {
+    id: scheduledId,
+    spec: draft.thoughtId,
+    posts: best.draft.posts,
+    at: toIso(instant),
+    status: "pending",
+    createdAt: toIso(now),
+    postedIds: [],
+  }
+  try enqueue(post)
+  try setDraft({ ...draft, status: "scheduled", scheduledId })
+  return post
+}
+
+effect function postDraftNow(id: string) {
+  const draft = try draftById(id)
+  const best = draft.result.best
+  if (best === undefined) throw new DeckError({ status: 409, reason: "This draft has nothing to post." })
+  if (!best.lint.ok) throw new DeckError({ status: 409, reason: "The draft fails the linter. Edit it first." })
+  const posted = try (try Poster).post(best.draft.posts)
+  try setDraft({ ...draft, status: "posted" })
+  return posted
+}
+
+effect function importArchive(body: typeof ImportBody.Type) {
+  const posts = try parseArchive(body.text)
+  const now = try Clock.currentTimeMillis
+  const corpus = {
+    ...(body.handle === undefined ? {} : { handle: body.handle }),
+    source: "archive" as const,
+    importedAt: toIso(now),
+    posts,
+  }
+  try (try CorpusStore).save(corpus)
+  return { handle: corpus.handle, stats: stats(posts) }
+}
+
+effect function pullCorpus() {
+  const pulled = try pullOwnPosts(1000)
+  const now = try Clock.currentTimeMillis
+  try (try CorpusStore).save({ handle: pulled.handle, source: "api", importedAt: toIso(now), posts: pulled.posts })
+  return { handle: pulled.handle, stats: stats(pulled.posts) }
+}
+
+effect function derive() {
+  const workspace = try (try WorkspaceStore).load()
+  const corpus = try (try CorpusStore).load()
+  const base = corpus.handle === undefined
+    ? workspace.voice
+    : { ...workspace.voice, handle: `@${corpus.handle.replace(/^@/, "")}` }
+  const voice = try deriveVoice(base, corpus.posts, { model: workspace.settings.model })
+  try updateWorkspace((current) => ({ ...current, voice }))
+  return voice
+}
+
+effect function cancelScheduled(id: string) {
+  const store = try ScheduleStore
+  const found = (try store.all()).find((post) => post.id === id)
+  if (found === undefined) throw new DeckError({ status: 404, reason: `No scheduled post ${id}.` })
+  return try update({ ...found, status: "cancelled" })
+}
+
+effect function pathId() {
+  const params = try HttpRouter.schemaPathParams(IdParams)
+  return params.id
+}
+
+export const Routes = Layer.mergeAll(
+  HttpRouter.add("GET", "/api/state", reply(state())),
+  HttpRouter.add(
+    "PUT",
+    "/api/voice",
+    reply(effect {
+      const voice = try HttpServerRequest.schemaBodyJson(VoiceSchema)
+      return (try updateWorkspace((current) => ({ ...current, voice }))).voice
+    }),
+  ),
+  HttpRouter.add(
+    "PUT",
+    "/api/prompts",
+    reply(effect {
+      const prompts = try HttpServerRequest.schemaBodyJson(PromptSetSchema)
+      return (try updateWorkspace((current) => ({ ...current, prompts }))).prompts
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/prompts/reset",
+    reply(effect {
+      return (try updateWorkspace((current) => ({ ...current, prompts: DEFAULT_PROMPTS }))).prompts
+    }),
+  ),
+  HttpRouter.add(
+    "PUT",
+    "/api/settings",
+    reply(effect {
+      const settings = try HttpServerRequest.schemaBodyJson(DeckSettingsSchema)
+      return (try updateWorkspace((current) => ({ ...current, settings }))).settings
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/thoughts",
+    reply(effect {
+      const body = try HttpServerRequest.schemaBodyJson(ThoughtBody)
+      if (body.text.trim() === "") throw new DeckError({ status: 400, reason: "A thought needs text." })
+      const id = try freshId("thought")
+      const now = try Clock.currentTimeMillis
+      const thought: ThoughtEntry = body.context === undefined || body.context.trim() === ""
+        ? { id, text: body.text.trim(), createdAt: toIso(now) }
+        : { id, text: body.text.trim(), context: body.context.trim(), createdAt: toIso(now) }
+      try updateWorkspace((current) => ({ ...current, thoughts: [thought, ...current.thoughts] }))
+      return thought
+    }),
+  ),
+  HttpRouter.add(
+    "DELETE",
+    "/api/thoughts/:id",
+    reply(effect {
+      const id = try pathId()
+      try updateWorkspace((current) => ({
+        ...current,
+        thoughts: current.thoughts.filter((thought) => thought.id !== id),
+      }))
+      return { deleted: id }
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/compose",
+    reply(effect {
+      const body = try HttpServerRequest.schemaBodyJson(ComposeBody)
+      return try composeThought(body)
+    }),
+  ),
+  HttpRouter.add(
+    "PUT",
+    "/api/drafts/:id/text",
+    reply(effect {
+      const id = try pathId()
+      const body = try HttpServerRequest.schemaBodyJson(PostsBody)
+      return try editDraft(id, body.posts)
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/drafts/:id/schedule",
+    reply(effect {
+      const id = try pathId()
+      const body = try HttpServerRequest.schemaBodyJson(ScheduleBody)
+      return try scheduleDraft(id, body.at)
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/drafts/:id/post",
+    reply(effect {
+      const id = try pathId()
+      return try postDraftNow(id)
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/drafts/:id/discard",
+    reply(effect {
+      const id = try pathId()
+      const draft = try draftById(id)
+      return try setDraft({ ...draft, status: "discarded" })
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/lint",
+    reply(effect {
+      const body = try HttpServerRequest.schemaBodyJson(PostsBody)
+      const workspace = try (try WorkspaceStore).load()
+      return lint(body.posts, { max: workspace.settings.max, voice: workspace.voice })
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/schedule/:id/cancel",
+    reply(effect {
+      const id = try pathId()
+      return try cancelScheduled(id)
+    }),
+  ),
+  HttpRouter.add("POST", "/api/publish-due", reply(publishDue())),
+  HttpRouter.add(
+    "POST",
+    "/api/corpus/import",
+    reply(effect {
+      const body = try HttpServerRequest.schemaBodyJson(ImportBody)
+      return try importArchive(body)
+    }),
+  ),
+  HttpRouter.add("POST", "/api/corpus/pull", reply(pullCorpus())),
+  HttpRouter.add(
+    "GET",
+    "/api/corpus",
+    reply(effect {
+      const corpus = try (try CorpusStore).load()
+      const sorted = [...corpus.posts].sort((left, right) =>
+        (right.likes + 3 * right.reposts) - (left.likes + 3 * left.reposts)
+      )
+      return { ...corpus, posts: sorted.slice(0, 200) }
+    }),
+  ),
+  HttpRouter.add("POST", "/api/voice/derive", reply(derive())),
+)
+
+// The page itself, read from disk so it can be edited without a rebuild.
+export function pageRoute(html: string) {
+  return HttpRouter.add("GET", "/", HttpServerResponse.text(html, { contentType: "text/html; charset=utf-8" }))
+}
+
+export function app(html: string) {
+  return Layer.mergeAll(Routes, pageRoute(html))
+}
+
+export { formatResult }

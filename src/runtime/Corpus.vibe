@@ -1,0 +1,213 @@
+// Your own posts as data. The corpus comes from the X data archive
+// (`data/tweets.js`) or from the X API, and feeds the voice: the examples the
+// model imitates, the register the judge scores against, and the numbers that
+// say which of your posts actually worked.
+
+import { lint } from "./Lint.vibe"
+import { urls, weightedLength } from "./Length.vibe"
+import type { Voice } from "./Model.vibe"
+
+export error ArchiveError {
+  reason: string
+  get message(): string {
+    return this.reason
+  }
+}
+
+export schema Post {
+  id: string
+  text: string
+  createdAt: string
+  likes: Schema.Int
+  reposts: Schema.Int
+  replies: Schema.Int
+  isReply: boolean
+  isRepost: boolean
+}
+
+export schema CorpusSource = "archive" | "api" | "manual"
+
+export schema Corpus {
+  handle?: string
+  source: CorpusSource
+  importedAt: string
+  posts: ReadonlyArray<Post>
+}
+
+export const EMPTY_CORPUS: Corpus = { source: "manual", importedAt: "1970-01-01T00:00:00.000Z", posts: [] }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined
+}
+
+function asCount(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.trunc(value))
+  if (typeof value === "string") {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0
+  }
+  return 0
+}
+
+function isoDate(raw: string | undefined): string {
+  if (raw === undefined) return "1970-01-01T00:00:00.000Z"
+  const millis = Date.parse(raw)
+  return Number.isNaN(millis) ? "1970-01-01T00:00:00.000Z" : new Date(millis).toISOString()
+}
+
+// Replaces t.co links with the expanded URL the archive carries beside them.
+function expandUrls(text: string, entities: unknown): string {
+  if (!isRecord(entities)) return text
+  const list = entities["urls"]
+  if (!Array.isArray(list)) return text
+  let out = text
+  for (const entry of list) {
+    if (!isRecord(entry)) continue
+    const short = asString(entry["url"])
+    const expanded = asString(entry["expanded_url"])
+    if (short !== undefined && expanded !== undefined) out = out.split(short).join(expanded)
+  }
+  return out
+}
+
+function decodeEntities(text: string): string {
+  return text.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(
+    /&#39;/g,
+    "'",
+  )
+}
+
+// One archive entry (`{ tweet: {...} }` or a bare tweet object) to a Post.
+export function postFromArchive(entry: unknown): Post | undefined {
+  if (!isRecord(entry)) return undefined
+  const tweet = isRecord(entry["tweet"]) ? entry["tweet"] : entry
+  const id = asString(tweet["id_str"]) ?? asString(tweet["id"])
+  const raw = asString(tweet["full_text"]) ?? asString(tweet["text"])
+  if (id === undefined || raw === undefined) return undefined
+  const text = decodeEntities(expandUrls(raw, tweet["entities"]))
+  const isRepost = text.startsWith("RT @") || tweet["retweeted_status"] !== undefined
+  const isReply = asString(tweet["in_reply_to_status_id_str"]) !== undefined
+    || asString(tweet["in_reply_to_user_id_str"]) !== undefined
+  return {
+    id,
+    text,
+    createdAt: isoDate(asString(tweet["created_at"])),
+    likes: asCount(tweet["favorite_count"]),
+    reposts: asCount(tweet["retweet_count"]),
+    replies: asCount(tweet["reply_count"]),
+    isReply,
+    isRepost,
+  }
+}
+
+// Parses `data/tweets.js` from an X archive: `window.YTD.tweets.part0 = [ ... ]`,
+// or a plain JSON array of the same entries.
+export effect function parseArchive(text: string) {
+  const trimmed = text.trim()
+  const start = trimmed.indexOf("[")
+  if (start === -1) throw new ArchiveError({ reason: "No JSON array found. Pass data/tweets.js from an X archive." })
+  const body = trimmed.slice(start)
+  const parsed = try Effect.try({
+    try: () => JSON.parse(body) as unknown,
+    catch: () => new ArchiveError({ reason: "The archive file is not valid JSON after its assignment prefix." }),
+  })
+  if (!Array.isArray(parsed)) throw new ArchiveError({ reason: "Expected an array of tweets." })
+  const posts: Array<Post> = []
+  const seen = new Set<string>()
+  for (const entry of parsed) {
+    const post = postFromArchive(entry)
+    if (post !== undefined && !seen.has(post.id)) {
+      seen.add(post.id)
+      posts.push(post)
+    }
+  }
+  return posts
+}
+
+// One item from `GET /2/users/:id/tweets` to a Post.
+export function postFromApi(item: unknown): Post | undefined {
+  if (!isRecord(item)) return undefined
+  const id = asString(item["id"])
+  const text = asString(item["text"])
+  if (id === undefined || text === undefined) return undefined
+  const metrics = isRecord(item["public_metrics"]) ? item["public_metrics"] : {}
+  const referenced = Array.isArray(item["referenced_tweets"]) ? item["referenced_tweets"] : []
+  const kinds = referenced.map((reference) => (isRecord(reference) ? asString(reference["type"]) : undefined))
+  return {
+    id,
+    text: decodeEntities(text),
+    createdAt: isoDate(asString(item["created_at"])),
+    likes: asCount(metrics["like_count"]),
+    reposts: asCount(metrics["retweet_count"]) + asCount(metrics["repost_count"]),
+    replies: asCount(metrics["reply_count"]),
+    isReply: kinds.includes("replied_to"),
+    isRepost: kinds.includes("retweeted"),
+  }
+}
+
+export function originals(posts: ReadonlyArray<Post>): ReadonlyArray<Post> {
+  return posts.filter((post) => !post.isReply && !post.isRepost)
+}
+
+export function engagement(post: Post): number {
+  return post.likes + 3 * post.reposts + 2 * post.replies
+}
+
+export function byEngagement(posts: ReadonlyArray<Post>): ReadonlyArray<Post> {
+  return [...posts].sort((left, right) => engagement(right) - engagement(left))
+}
+
+// Posts worth imitating: original, no link, long enough to carry an idea,
+// short enough to be a single post, and clean under the linter's errors.
+export function exemplary(posts: ReadonlyArray<Post>): ReadonlyArray<Post> {
+  return byEngagement(originals(posts)).filter((post) => {
+    const length = weightedLength(post.text)
+    if (length < 40 || length > 280) return false
+    if (urls(post.text).length > 0) return false
+    if (/^@/.test(post.text)) return false
+    return lint([post.text], { allowEmoji: true }).ok
+  })
+}
+
+export function topExamples(posts: ReadonlyArray<Post>, count: number = 12): ReadonlyArray<string> {
+  return exemplary(posts).slice(0, count).map((post) => post.text)
+}
+
+export interface CorpusStats {
+  readonly total: number
+  readonly originals: number
+  readonly replies: number
+  readonly reposts: number
+  readonly exemplary: number
+  readonly medianLikes: number
+  readonly topLikes: number
+  readonly firstAt?: string
+  readonly lastAt?: string
+}
+
+export function stats(posts: ReadonlyArray<Post>): CorpusStats {
+  const own = originals(posts)
+  const likes = own.map((post) => post.likes).sort((left, right) => left - right)
+  const dates = posts.map((post) => post.createdAt).sort()
+  return {
+    total: posts.length,
+    originals: own.length,
+    replies: posts.filter((post) => post.isReply).length,
+    reposts: posts.filter((post) => post.isRepost).length,
+    exemplary: exemplary(posts).length,
+    medianLikes: likes[Math.floor(likes.length / 2)] ?? 0,
+    topLikes: likes.at(-1) ?? 0,
+    ...(dates[0] === undefined ? {} : { firstAt: dates[0] }),
+    ...(dates.at(-1) === undefined ? {} : { lastAt: dates.at(-1) ?? "" }),
+  }
+}
+
+// Fills a voice's examples from the corpus, keeping hand-written ones first.
+export function voiceWithExamples(voice: Voice, posts: ReadonlyArray<Post>, count: number = 12): Voice {
+  const fromCorpus = topExamples(posts, count).filter((example) => !voice.examples.includes(example))
+  return { ...voice, examples: [...voice.examples, ...fromCorpus].slice(0, Math.max(count, voice.examples.length)) }
+}

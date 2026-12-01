@@ -1,0 +1,47 @@
+{
+  "handle": "fucory",
+  "source": "archive",
+  "importedAt": "2026-12-01T03:38:05.951Z",
+  "posts": [
+    {
+      "id": "1",
+      "text": "spent 3 weeks making the compiler 40% faster. 38 of those points came from deleting one cache.",
+      "createdAt": "2018-10-10T20:19:24.000Z",
+      "likes": 120,
+      "reposts": 9,
+      "replies": 0,
+      "isReply": false,
+      "isRepost": false
+    },
+    {
+      "id": "2",
+      "text": "RT @someone: a repost",
+      "createdAt": "2018-10-11T20:19:24.000Z",
+      "likes": 0,
+      "reposts": 0,
+      "replies": 0,
+      "isReply": false,
+      "isRepost": true
+    },
+    {
+      "id": "3",
+      "text": "@friend yes exactly",
+      "createdAt": "2018-10-12T20:19:24.000Z",
+      "likes": 4,
+      "reposts": 0,
+      "replies": 0,
+      "isReply": true,
+      "isRepost": false
+    },
+    {
+      "id": "5",
+      "text": "every DSL is a confession about what the team couldn't agree on in plain code.",
+      "createdAt": "2018-10-14T20:19:24.000Z",
+      "likes": 300,
+      "reposts": 40,
+      "replies": 0,
+      "isReply": false,
+      "isRepost": false
+    }
+  ]
+}
