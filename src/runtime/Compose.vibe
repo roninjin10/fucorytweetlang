@@ -1,0 +1,246 @@
+// The shower-thought-to-tweet pipeline: draft, lint, judge, humanize, gate.
+// `compose` is one Effect over the `Grok` service, so the same code runs from
+// the CLI, from a `.tweet` program's `main`, from a Smithers flow, or from a
+// test with a scripted model.
+
+import { Grok, GrokError } from "./Grok.vibe"
+import { lint } from "./Lint.vibe"
+import type {
+  Candidate,
+  ComposeResult,
+  Draft,
+  GateFailure,
+  LintReport,
+  Scorecard,
+  Stage,
+  TweetSpec,
+} from "./Model.vibe"
+import { DEFAULT_STAGES, Draft as DraftSchema, gateFailures, Scorecard as ScorecardSchema, scoreOf } from "./Model.vibe"
+import {
+  DRAFT_SCHEMA,
+  draftSystem,
+  draftUser,
+  HUMANIZE_SCHEMA,
+  humanizeSystem,
+  humanizeUser,
+  JUDGE_SCHEMA,
+  judgeSystem,
+  judgeUser,
+} from "./Prompts.vibe"
+
+export error ComposeError {
+  stage: Stage
+  reason: string
+  get message(): string {
+    return `${this.stage}: ${this.reason}`
+  }
+}
+
+schema DraftSet {
+  candidates: ReadonlyArray<DraftSchema>
+}
+
+function describeFailure(error: unknown): string {
+  return typeof error === "object" && error !== null && "message" in error && typeof error.message === "string"
+    ? error.message
+    : String(error)
+}
+
+function lintOptions(spec: TweetSpec) {
+  return { max: spec.max, voice: spec.voice, allowLinks: false }
+}
+
+function feedbackOf(reports: ReadonlyArray<LintReport>): ReadonlyArray<string> {
+  const seen = new Set<string>()
+  const out: Array<string> = []
+  for (const report of reports) {
+    for (const issue of report.issues) {
+      if (issue.severity !== "error") continue
+      const line = issue.excerpt === undefined ? issue.message : `${issue.message} (${issue.excerpt})`
+      if (!seen.has(line)) {
+        seen.add(line)
+        out.push(line)
+      }
+    }
+  }
+  return out
+}
+
+effect function askDrafts(spec: TweetSpec, feedback: ReadonlyArray<string>) {
+  const grok = try Grok
+  const reply = try grok.complete({
+    model: spec.model,
+    system: draftSystem(spec),
+    user: draftUser(spec, spec.variants, feedback),
+    schemaName: "drafts",
+    schema: DRAFT_SCHEMA,
+    search: spec.search,
+    effort: "medium",
+  })
+  const decoded = Schema.decodeUnknownEffect(DraftSet)(reply.json) catch effect (error) => {
+    throw new ComposeError({ stage: "draft", reason: describeFailure(error) })
+  }
+  return decoded.candidates.filter((draft) => draft.posts.length > 0 && draft.posts.every((post) => post.trim() !== ""))
+}
+
+effect function askJudge(spec: TweetSpec, draft: Draft) {
+  const grok = try Grok
+  const reply = try grok.complete({
+    model: spec.model,
+    system: judgeSystem(spec.voice, spec.rubric),
+    user: judgeUser(draft, spec),
+    schemaName: "scorecard",
+    schema: JUDGE_SCHEMA,
+    search: [],
+    effort: "low",
+  })
+  return Schema.decodeUnknownEffect(ScorecardSchema)(reply.json) catch effect (error) => {
+    throw new ComposeError({ stage: "judge", reason: describeFailure(error) })
+  }
+}
+
+effect function askHumanize(spec: TweetSpec, candidate: Candidate) {
+  const grok = try Grok
+  const reply = try grok.complete({
+    model: spec.model,
+    system: humanizeSystem(spec),
+    user: humanizeUser(candidate.draft, candidate.scorecard, feedbackOf([candidate.lint])),
+    schemaName: "rewrite",
+    schema: HUMANIZE_SCHEMA,
+    search: [],
+    effort: "medium",
+  })
+  return Schema.decodeUnknownEffect(DraftSchema)(reply.json) catch effect (error) => {
+    throw new ComposeError({ stage: "humanize", reason: describeFailure(error) })
+  }
+}
+
+function overallOf(candidate: Candidate): number {
+  return candidate.scorecard === undefined ? 0 : scoreOf(candidate.scorecard, "overall")
+}
+
+// Best first: fewest lint errors, highest overall, least slop, most specific.
+export function rank(candidates: ReadonlyArray<Candidate>): ReadonlyArray<Candidate> {
+  const errors = (candidate: Candidate) => candidate.lint.issues.filter((issue) => issue.severity === "error").length
+  return [...candidates].sort((left, right) => {
+    const byErrors = errors(left) - errors(right)
+    if (byErrors !== 0) return byErrors
+    const byOverall = overallOf(right) - overallOf(left)
+    if (byOverall !== 0) return byOverall
+    if (left.scorecard !== undefined && right.scorecard !== undefined) {
+      const bySlop = scoreOf(left.scorecard, "slop") - scoreOf(right.scorecard, "slop")
+      if (bySlop !== 0) return bySlop
+      return scoreOf(right.scorecard, "specificity") - scoreOf(left.scorecard, "specificity")
+    }
+    return 0
+  })
+}
+
+function withLint(spec: TweetSpec, draft: Draft, scorecard?: Scorecard): Candidate {
+  const report = lint(draft.posts, lintOptions(spec))
+  return scorecard === undefined ? { draft, lint: report } : { draft, lint: report, scorecard }
+}
+
+// Turn a spec into a result. Never publishes anything.
+export effect function compose(spec: TweetSpec) {
+  const stages = spec.stages ?? DEFAULT_STAGES
+  const has = (stage: Stage) => stages.includes(stage)
+
+  // draft, with one retry when the linter rejects every candidate
+  let candidates: ReadonlyArray<Candidate> = []
+  let feedback: ReadonlyArray<string> = []
+  for (const round of [1, 2]) {
+    const drafts = try askDrafts(spec, feedback)
+    const linted = drafts.map((draft) => withLint(spec, draft))
+    candidates = [...candidates, ...linted]
+    if (!has("lint") || linted.some((candidate) => candidate.lint.ok) || round === 2) break
+    feedback = feedbackOf(linted.map((candidate) => candidate.lint))
+  }
+  if (candidates.length === 0) throw new ComposeError({ stage: "draft", reason: "The model returned no candidates." })
+
+  const survivors = has("lint") ? candidates.filter((candidate) => candidate.lint.ok) : candidates
+  const pool = survivors.length > 0 ? survivors : rank(candidates).slice(0, 1)
+
+  // judge the survivors concurrently
+  let judged: ReadonlyArray<Candidate> = pool
+  if (has("judge")) {
+    const scored: Array<Candidate> = []
+    for concurrent(3) (const candidate of pool) {
+      const scorecard = try askJudge(spec, candidate.draft)
+      scored.push({ ...candidate, scorecard })
+    }
+    judged = scored
+  }
+
+  let best = rank(judged)[0]
+  if (best === undefined) throw new ComposeError({ stage: "judge", reason: "Nothing survived judging." })
+
+  // humanize the winner and keep the rewrite only if it is at least as good
+  if (has("humanize")) {
+    const rewritten = try askHumanize(spec, best)
+    if (rewritten.posts.length === best.draft.posts.length) {
+      const scorecard = has("judge") ? try askJudge(spec, rewritten) : undefined
+      const candidate = withLint(spec, rewritten, scorecard)
+      const improved = candidate.lint.ok && (!has("judge") || overallOf(candidate) >= overallOf(best))
+      if (improved) {
+        judged = [candidate, ...judged]
+        best = candidate
+      }
+    }
+  }
+
+  // gate
+  const failures: ReadonlyArray<GateFailure> = has("gate") && best.scorecard !== undefined
+    ? gateFailures(spec.rubric, best.scorecard)
+    : []
+  const passed = best.lint.ok && failures.length === 0
+    && (!has("gate") || !has("judge") || best.scorecard !== undefined)
+  const others = judged.filter((candidate) => candidate !== best)
+  const rejected = candidates.filter((candidate) => !judged.some((scored) => scored.draft === candidate.draft))
+  return {
+    spec: spec.name,
+    passed,
+    best,
+    failures,
+    candidates: [best, ...others, ...rejected],
+    model: spec.model,
+  } satisfies ComposeResult
+}
+
+export function formatResult(result: ComposeResult): string {
+  const lines: Array<string> = []
+  const best = result.best
+  if (best === undefined) {
+    lines.push(`${result.spec}: nothing to show`)
+    return lines.join("\n")
+  }
+  lines.push(
+    result.passed
+      ? `${result.spec}: passed the gate (${result.model})`
+      : `${result.spec}: did not pass the gate (${result.model})`,
+  )
+  lines.push("")
+  for (const [index, post] of best.draft.posts.entries()) {
+    if (best.draft.posts.length > 1) lines.push(`[${index + 1}]`)
+    lines.push(post)
+    if (index < best.draft.posts.length - 1) lines.push("")
+  }
+  lines.push("")
+  lines.push(`angle: ${best.draft.angle}`)
+  lines.push(`weighted length: ${best.lint.weightedLength}`)
+  if (best.scorecard !== undefined) {
+    lines.push(`scores: ${best.scorecard.scores.map((score) => `${score.dimension} ${score.score}`).join(", ")}`)
+    lines.push(`verdict: ${best.scorecard.verdict}`)
+    if (best.scorecard.fix !== "") lines.push(`fix: ${best.scorecard.fix}`)
+  }
+  for (const issue of best.lint.issues) {
+    lines.push(`${issue.severity} ${issue.rule}: ${issue.message}`)
+  }
+  for (const failure of result.failures) {
+    lines.push(`gate: ${failure.dimension} ${failure.op} ${failure.wanted}, got ${failure.got}`)
+  }
+  lines.push(`candidates: ${result.candidates.length}`)
+  return lines.join("\n")
+}
+
+export type { GrokError }

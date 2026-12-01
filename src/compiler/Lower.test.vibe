@@ -1,0 +1,138 @@
+import { assert, it } from "@effect/vitest"
+import { lower, TweetSyntaxError } from "./Lower.vibe"
+
+const PROGRAM = `// a program
+voice Will {
+  handle "@fucory"
+  about "Builds compilers and dev tools."
+  sounds like "a senior engineer talking to peers"
+  never "hashtags", "emoji"
+  example "every DSL is a confession"
+  example "we deleted the cache"
+}
+
+thought Joke {
+  "my friend joked that a DSL wrote this tweet. so we built the DSL."
+  context "vibelang launch week"
+}
+
+rubric Strict {
+  specificity >= 4
+  slop <= 1
+}
+
+export tweet DslJoke from Joke {
+  voice Will
+  max 240
+  variants 8
+  rubric Strict
+  model "grok-4.3"
+  search x
+}
+
+thread Launch "we shipped a tweet language" {
+  voice Will
+  posts 4
+}
+
+schedule Tuesday {
+  post DslJoke
+  at "2026-12-02 09:00 America/Los_Angeles"
+}
+
+export effect function main() {
+  try Console.log(DslJoke.name)
+}
+`
+
+it.effect("lowers every form to a typed constant on its own line", effect () => {
+  const result = try lower(PROGRAM)
+  const lines = result.code.split("\n")
+  try Effect.try(() => {
+    assert.strictEqual(lines[0], "// a program")
+    assert.strictEqual(
+      lines[1],
+      "export const Will: Voice = { name: \"Will\", handle: \"@fucory\", about: \"Builds compilers and dev tools.\", soundsLike: \"a senior engineer talking to peers\", never: [\"hashtags\", \"emoji\"], examples: [\"every DSL is a confession\", \"we deleted the cache\"] }",
+    )
+    assert.strictEqual(
+      lines[10],
+      "export const Joke: Thought = { name: \"Joke\", text: \"my friend joked that a DSL wrote this tweet. so we built the DSL.\", context: \"vibelang launch week\" }",
+    )
+    assert.strictEqual(
+      lines[15],
+      "export const Strict: Rubric = { name: \"Strict\", gates: [{ dimension: \"specificity\", op: \">=\", value: 4 }, { dimension: \"slop\", op: \"<=\", value: 1 }] }",
+    )
+    assert.strictEqual(
+      lines[20],
+      "export const DslJoke: TweetSpec = { name: \"DslJoke\", thought: Joke, voice: Will, format: \"single\", max: 240, variants: 8, rubric: Strict, model: \"grok-4.3\", search: [\"x\"] }",
+    )
+    assert.strictEqual(
+      lines[29],
+      "export const Launch: TweetSpec = { name: \"Launch\", thought: { name: \"Launch\", text: \"we shipped a tweet language\" }, voice: Will, format: \"thread\", max: 280, variants: 6, rubric: DEFAULT_RUBRIC, model: DEFAULT_MODEL, search: [], posts: 4 }",
+    )
+    assert.strictEqual(
+      lines[34],
+      "export const Tuesday: Scheduled = { name: \"Tuesday\", spec: DslJoke, at: \"2026-12-02 09:00 America/Los_Angeles\" }",
+    )
+    assert.strictEqual(lines[39], "export effect function main() {")
+    assert.ok(
+      result.code.includes("import type { Rubric, Scheduled, Thought, TweetSpec, Voice } from \"fucorytweetlang\""),
+    )
+    assert.ok(result.code.includes("import { DEFAULT_MODEL, DEFAULT_RUBRIC } from \"fucorytweetlang\""))
+    assert.deepStrictEqual(
+      result.declarations.map((declaration) => `${declaration.kind}:${declaration.name}@${declaration.line}`),
+      [
+        "voice:Will@2",
+        "thought:Joke@11",
+        "rubric:Strict@16",
+        "tweet:DslJoke@21",
+        "thread:Launch@30",
+        "schedule:Tuesday@35",
+      ],
+    )
+  })
+})
+
+it.effect("keeps line numbers aligned with the source", effect () => {
+  const result = try lower(PROGRAM)
+  try Effect.try(() => {
+    const sourceLines = PROGRAM.split("\n").length
+    const codeLines = result.code.split("\n").length
+    // the import footer adds two lines
+    assert.strictEqual(codeLines, sourceLines + 2)
+  })
+})
+
+it.effect("passes plain vibelang through untouched", effect () => {
+  const source = "export effect function main() {\n  const thought = { text: 1 }\n  try Console.log(thought.text)\n}\n"
+  const result = try lower(source)
+  try Effect.try(() => {
+    assert.strictEqual(result.code, source)
+    assert.deepStrictEqual(result.declarations, [])
+  })
+})
+
+it.effect("honours the runtime import option and export policy", effect () => {
+  const result = try lower("thought T \"hi\"\n", { runtime: "../src/index.vibe", exportAll: false })
+  try Effect.try(() => {
+    assert.strictEqual(result.code.split("\n")[0], "const T: Thought = { name: \"T\", text: \"hi\" }")
+    assert.ok(result.code.includes("from \"../src/index.vibe\""))
+  })
+})
+
+it.effect("reports syntax errors with the source line", effect () => {
+  const failed = lower("voice V {\n  about \"x\"\n  colour \"blue\"\n}\n") catch (error) => error
+  const missing = lower("\n\ntweet T from X {\n  voice W\n") catch (error) => error
+  const badDimension = lower("rubric R {\n  vibes >= 4\n}\n") catch (error) => error
+  try Effect.try(() => {
+    assert.ok(failed instanceof TweetSyntaxError)
+    if (failed instanceof TweetSyntaxError) {
+      assert.strictEqual(failed.line, 3)
+      assert.ok(failed.message.includes("colour"))
+    }
+    assert.ok(missing instanceof TweetSyntaxError)
+    if (missing instanceof TweetSyntaxError) assert.strictEqual(missing.line, 3)
+    assert.ok(badDimension instanceof TweetSyntaxError)
+    if (badDimension instanceof TweetSyntaxError) assert.strictEqual(badDimension.line, 2)
+  })
+})

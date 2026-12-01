@@ -1,0 +1,522 @@
+// The deterministic anti-slop linter. It runs before any model is asked to
+// judge, so the obvious machine tells never reach the judge, and it runs again
+// after the humanize pass, so a rewrite cannot smuggle them back in.
+//
+// Every rule cites why it exists. The sources are in docs/craft.md.
+
+import { DEFAULT_LIMIT, urls, weightedLength } from "./Length.vibe"
+import type { LintIssue, LintReport, Voice } from "./Model.vibe"
+
+// Phrases that mark a post as machine-written or low effort. Matching is
+// case-insensitive and whole-phrase.
+export const SLOP_PHRASES: ReadonlyArray<string> = [
+  "here's the thing",
+  "here is the thing",
+  "let that sink in",
+  "read that again",
+  "full stop.",
+  "the truth is",
+  "and honestly?",
+  "here's the deal",
+  "here's why that matters",
+  "in today's fast-paced",
+  "in today's world",
+  "in a world where",
+  "imagine a world",
+  "plot twist:",
+  "hot take:",
+  "unpopular opinion:",
+  "controversial opinion:",
+  "let me explain",
+  "let's dive in",
+  "let's unpack",
+  "buckle up",
+  "stay tuned",
+  "game-changer",
+  "game changer",
+  "a thread",
+  "what nobody tells you",
+  "nobody talks about",
+  "most people don't",
+  "most people won't",
+  "most people think",
+  "they're wrong. here's why",
+  "the secret to",
+  "you won't believe",
+  "mind-blowing",
+  "mind blowing",
+  "at the end of the day",
+  "it's important to note",
+  "it is important to note",
+  "it's worth noting",
+  "important to remember",
+  "stands as a testament",
+  "serves as a testament",
+  "underscores the importance",
+  "marks a shift",
+  "setting the stage",
+  "evolving landscape",
+  "the future of",
+  "revolutionize",
+  "revolutionary",
+  "thrilled to announce",
+  "excited to announce",
+  "proud to announce",
+  "excited to share",
+  "humbled",
+  "great question",
+  "i hope this helps",
+  "experts agree",
+  "experts say",
+  "studies show",
+  "research shows",
+  "industry reports",
+  "some critics argue",
+]
+
+// Single words that almost never appear in spoken English and are the
+// classic model vocabulary.
+export const SLOP_WORDS: ReadonlyArray<string> = [
+  "delve",
+  "delves",
+  "tapestry",
+  "testament",
+  "pivotal",
+  "crucial",
+  "robust",
+  "meticulously",
+  "meticulous",
+  "showcase",
+  "showcases",
+  "underscore",
+  "underscores",
+  "intricate",
+  "vibrant",
+  "fostering",
+  "foster",
+  "garner",
+  "boasts",
+  "leverage",
+  "leveraging",
+  "multifaceted",
+  "elevate",
+  "unlock",
+  "unlocks",
+  "supercharge",
+  "seamless",
+  "seamlessly",
+  "demystify",
+  "safeguard",
+  "landscape",
+  "paradigm",
+  "synergy",
+  "empower",
+  "empowering",
+  "transformative",
+  "groundbreaking",
+  "cutting-edge",
+  "ever-evolving",
+  "navigate",
+  "navigating",
+  "realm",
+  "embark",
+]
+
+// Soliciting engagement is ranked down by X and penalised by its creator
+// program. None of these may appear.
+export const ENGAGEMENT_BAIT: ReadonlyArray<string> = [
+  "agree?",
+  "thoughts?",
+  "rt if",
+  "retweet if",
+  "repost if",
+  "like if",
+  "like this if",
+  "who else",
+  "drop a",
+  "drop your",
+  "reply with",
+  "comment below",
+  "comment \"",
+  "comment '",
+  "bookmark this",
+  "save this",
+  "follow for more",
+  "follow me for",
+  "share this with",
+  "tag someone",
+  "tag a friend",
+  "what's your take",
+  "what do you think?",
+  "let me know in the",
+  "am i wrong?",
+  "change my mind",
+]
+
+// Openers that clear the throat instead of making the point.
+export const THROAT_CLEARING: ReadonlyArray<RegExp> = [
+  /^so,?\s/i,
+  /^okay,?\s*so\b/i,
+  /^ok,?\s*so\b/i,
+  /^honestly,?\s/i,
+  /^i think\b/i,
+  /^i feel like\b/i,
+  /^just a thought/i,
+  /^quick thought/i,
+  /^random thought/i,
+  /^shower thought/i,
+  /^fun fact/i,
+  /^reminder:/i,
+  /^psa:/i,
+  /^friendly reminder/i,
+  /^thread:/i,
+  /^thread\b/i,
+  /^new post:/i,
+  /^new blog/i,
+]
+
+interface Rule {
+  readonly id: string
+  readonly severity: "error" | "warning"
+  readonly check: (
+    text: string,
+    posts: ReadonlyArray<string>,
+    options: LintOptions,
+  ) => ReadonlyArray<Omit<LintIssue, "rule" | "severity">>
+}
+
+export interface LintOptions {
+  readonly max?: number
+  readonly voice?: Voice
+  readonly allowLinks?: boolean
+  readonly allowEmoji?: boolean
+  readonly allowHashtags?: boolean
+  readonly allowQuestionEnding?: boolean
+}
+
+const EMOJI_LINE = /^\s*(?:\p{Extended_Pictographic}|\p{RI})/u
+const ANY_EMOJI = /\p{Extended_Pictographic}|\p{RI}\p{RI}/gu
+const HASHTAG = /(^|\s)#[\p{L}\p{N}_]+/gu
+const THREAD_MARKER = /(^|\s)\(?\d{1,2}\s*\/\s*\d{0,2}\)?(\s|$)|🧵/u
+const CONTRAST =
+  /\b(?:it'?s|this is|that'?s|this isn'?t|it isn'?t|not)\s+(?:just\s+)?(?:about\s+)?[^.;,!?\n]{1,40}[,;.]?\s*(?:it'?s|this is|that'?s|but)\s+(?:about\s+)?/i
+const NEGATIVE_PARALLEL = /\bnot\s+(?:just|only)\s+[^.;,!?\n]{1,40},?\s*but\s+(?:also\s+)?/i
+const WHY_BECAUSE = /\bwhy\?\s+(?:because|simple|easy)\b/i
+const TRAILING_PARTICIPLE =
+  /,\s+(?:highlighting|underscoring|fostering|ensuring|showcasing|reflecting|signaling|signalling|demonstrating|emphasizing|emphasising|reinforcing|marking)\s+\w+/i
+const CURLY_QUOTES = /[“”‘’]/g
+const MARKDOWN = /(^|\s)(\*\*|__|#{1,3}\s|^- |^\* |^\d+\.\s)/m
+const CORPORATE_WE = /\b(?:we'?re|we are)\s+(?:thrilled|excited|proud|delighted|humbled|pumped|stoked)\b/i
+const ALL_CAPS_WORD = /\b[A-Z]{4,}\b/g
+
+function excerpt(text: string, pattern: RegExp): string | undefined {
+  const match = text.match(pattern)
+  return match === null ? undefined : match[0].trim()
+}
+
+function findPhrases(text: string, phrases: ReadonlyArray<string>): ReadonlyArray<string> {
+  const lower = text.toLowerCase()
+  return phrases.filter((phrase) => lower.includes(phrase))
+}
+
+function findWords(text: string, words: ReadonlyArray<string>): ReadonlyArray<string> {
+  const tokens = new Set(text.toLowerCase().split(/[^\p{L}\p{N}'-]+/u))
+  return words.filter((word) => tokens.has(word))
+}
+
+function sentences(text: string): ReadonlyArray<string> {
+  return text.split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter((part) => part.length > 0)
+}
+
+const rules: ReadonlyArray<Rule> = [
+  {
+    id: "empty",
+    severity: "error",
+    check: (text) => (text.trim().length === 0 ? [{ message: "The post is empty." }] : []),
+  },
+  {
+    id: "length",
+    severity: "error",
+    check: (_text, posts, options) => {
+      const limit = options.max ?? DEFAULT_LIMIT
+      return posts.flatMap((post, index) => {
+        const length = weightedLength(post)
+        return length > limit
+          ? [{ message: `Post ${index + 1} weighs ${length}, over the limit of ${limit}.`, excerpt: post.slice(0, 40) }]
+          : []
+      })
+    },
+  },
+  {
+    id: "hashtag",
+    severity: "error",
+    check: (text, _posts, options) => {
+      if (options.allowHashtags === true) return []
+      const hits = text.match(HASHTAG) ?? []
+      return hits.length === 0
+        ? []
+        : [{ message: "Hashtags. X stopped needing them and they read as 2015.", excerpt: hits.join(" ").trim() }]
+    },
+  },
+  {
+    id: "slop-phrase",
+    severity: "error",
+    check: (text) =>
+      findPhrases(text, SLOP_PHRASES).map((phrase) => ({
+        message: `"${phrase}" is a stock machine phrase.`,
+        excerpt: phrase,
+      })),
+  },
+  {
+    id: "slop-word",
+    severity: "error",
+    check: (text) =>
+      findWords(text, SLOP_WORDS).map((word) => ({
+        message: `"${word}" is model vocabulary nobody says out loud.`,
+        excerpt: word,
+      })),
+  },
+  {
+    id: "engagement-bait",
+    severity: "error",
+    check: (text) =>
+      findPhrases(text, ENGAGEMENT_BAIT).map((phrase) => ({
+        message: `"${phrase}" solicits engagement. X ranks that down.`,
+        excerpt: phrase,
+      })),
+  },
+  {
+    id: "thread-marker",
+    severity: "error",
+    check: (
+      text,
+    ) => (THREAD_MARKER.test(text)
+      ? [{
+        message: "Thread markers (1/, 🧵). X chains self-replies on its own.",
+        excerpt: excerpt(text, THREAD_MARKER),
+      }]
+      : []),
+  },
+  {
+    id: "corporate-we",
+    severity: "error",
+    check: (
+      text,
+    ) => (CORPORATE_WE.test(text)
+      ? [{ message: "Announcement voice. Say what shipped and what it does.", excerpt: excerpt(text, CORPORATE_WE) }]
+      : []),
+  },
+  {
+    id: "em-dash",
+    severity: "error",
+    check: (text) => {
+      const count = (text.match(/—|--/g) ?? []).length
+      return count === 0
+        ? []
+        : [{ message: `${count} em dash${count === 1 ? "" : "es"}. Use a period or a comma.`, excerpt: "—" }]
+    },
+  },
+  {
+    id: "contrast-cliche",
+    severity: "error",
+    check: (text) => {
+      const hit = excerpt(text, CONTRAST) ?? excerpt(text, NEGATIVE_PARALLEL)
+      return hit === undefined
+        ? []
+        : [{
+          message: "\"It's not X, it's Y\" is the most recognisable machine construction. Say the Y.",
+          excerpt: hit,
+        }]
+    },
+  },
+  {
+    id: "why-because",
+    severity: "warning",
+    check: (
+      text,
+    ) => (WHY_BECAUSE.test(text)
+      ? [{ message: "A rhetorical \"Why?\" answered by the author.", excerpt: excerpt(text, WHY_BECAUSE) }]
+      : []),
+  },
+  {
+    id: "trailing-participle",
+    severity: "warning",
+    check: (
+      text,
+    ) => (TRAILING_PARTICIPLE.test(text)
+      ? [{
+        message: "A trailing \"-ing\" clause that explains the significance. Cut it.",
+        excerpt: excerpt(text, TRAILING_PARTICIPLE),
+      }]
+      : []),
+  },
+  {
+    id: "throat-clearing",
+    severity: "warning",
+    check: (text) => {
+      const first = text.trimStart()
+      const hit = THROAT_CLEARING.find((pattern) => pattern.test(first))
+      return hit === undefined
+        ? []
+        : [{
+          message: "The first words are throat-clearing. The first line is the whole hook.",
+          excerpt: excerpt(first, hit),
+        }]
+    },
+  },
+  {
+    id: "emoji-bullets",
+    severity: "error",
+    check: (text) => {
+      const lines = text.split("\n").filter((line) => EMOJI_LINE.test(line))
+      return lines.length >= 2 ? [{ message: "Emoji bullets.", excerpt: lines[0]?.trim() }] : []
+    },
+  },
+  {
+    id: "emoji",
+    severity: "warning",
+    check: (text, _posts, options) => {
+      if (options.allowEmoji === true) return []
+      const count = (text.match(ANY_EMOJI) ?? []).length
+      return count === 0 ? [] : [{ message: `${count} emoji. Decoration reads as a brand account.` }]
+    },
+  },
+  {
+    id: "link-in-body",
+    severity: "warning",
+    check: (text, _posts, options) => {
+      if (options.allowLinks === true) return []
+      const found = urls(text)
+      return found.length === 0
+        ? []
+        : [{
+          message:
+            "A link in the body. Link posts get near-zero median engagement and cost 13x to post. Put it in the first reply.",
+          excerpt: found[0],
+        }]
+    },
+  },
+  {
+    id: "question-ending",
+    severity: "warning",
+    check: (text, _posts, options) => {
+      if (options.allowQuestionEnding === true) return []
+      const trimmed = text.trim()
+      return trimmed.endsWith("?")
+        ? [{
+          message: "Ends on a question. End on the strongest line and let replies come.",
+          excerpt: sentences(trimmed).at(-1),
+        }]
+        : []
+    },
+  },
+  {
+    id: "ellipsis-ending",
+    severity: "warning",
+    check: (text) => (/(\.\.\.|…)\s*$/.test(text.trim()) ? [{ message: "Trails off. Land the last line." }] : []),
+  },
+  {
+    id: "exclamation",
+    severity: "warning",
+    check: (text) => {
+      const count = (text.match(/!/g) ?? []).length
+      return count > 1 ? [{ message: `${count} exclamation marks.` }] : []
+    },
+  },
+  {
+    id: "shouting",
+    severity: "warning",
+    check: (text) => {
+      const caps = (text.match(ALL_CAPS_WORD) ?? []).filter((word) =>
+        !/^(?:API|HTTP|JSON|SQL|CLI|CPU|GPU|LLM|URL|HTML|CSS|AWS|GCP|RAM|SSD|NPM|JSX|TSX|DSL|OSS|CEO|CTO|USA|NASA|MIT|PR|RFC|UUID|OAUTH|SDK|IDE|ARM|RISC|WASM|REST|GRPC|TCP|UDP|DNS|TLS|SSH|YAML|TOML|JWT|JIT|AOT|GC)$/
+          .test(word)
+      )
+      return caps.length > 1 ? [{ message: "Several all-caps words.", excerpt: caps.join(" ") }] : []
+    },
+  },
+  {
+    id: "rule-of-three",
+    severity: "warning",
+    check: (text) => {
+      const hit = excerpt(text, /\b\w+, \w+,? and \w+\b(?=[.!?]|$)/im)
+      return hit === undefined
+        ? []
+        : [{ message: "An adjective triplet to look thorough. Pick the one that is true.", excerpt: hit }]
+    },
+  },
+  {
+    id: "breathing-layout",
+    severity: "warning",
+    check: (text) => {
+      const paragraphs = text.split(/\n\s*\n/).map((part) => part.trim()).filter((part) => part.length > 0)
+      const oneLiners = paragraphs.filter((part) => sentences(part).length === 1)
+      return paragraphs.length >= 3 && oneLiners.length === paragraphs.length
+        ? [{ message: "Every paragraph is one sentence. That rhythm is the LinkedIn tell." }]
+        : []
+    },
+  },
+  {
+    id: "curly-quotes",
+    severity: "warning",
+    check: (
+      text,
+    ) => ((text.match(CURLY_QUOTES) ?? []).length > 0
+      ? [{ message: "Curly quotes. Pasted from a word processor or a model." }]
+      : []),
+  },
+  {
+    id: "markdown",
+    severity: "error",
+    check: (
+      text,
+    ) => (MARKDOWN.test(text) ? [{ message: "Markdown does not render on X.", excerpt: excerpt(text, MARKDOWN) }] : []),
+  },
+  {
+    id: "voice-never",
+    severity: "error",
+    check: (text, _posts, options) => {
+      const voice = options.voice
+      if (voice === undefined) return []
+      return findPhrases(text, voice.never.map((item) => item.toLowerCase())).map((phrase) => ({
+        message: `${voice.name} never says "${phrase}".`,
+        excerpt: phrase,
+      }))
+    },
+  },
+]
+
+export const RULE_IDS: ReadonlyArray<string> = rules.map((rule) => rule.id)
+
+// Lint one or more posts. For a thread pass every post; the whole text is
+// checked for tone and each post for length.
+export function lint(posts: ReadonlyArray<string>, options: LintOptions = {}): LintReport {
+  const text = posts.join("\n\n")
+  const issues: Array<LintIssue> = []
+  for (const rule of rules) {
+    for (const found of rule.check(text, posts, options)) {
+      issues.push(
+        found.excerpt === undefined
+          ? { rule: rule.id, severity: rule.severity, message: found.message }
+          : { rule: rule.id, severity: rule.severity, message: found.message, excerpt: found.excerpt },
+      )
+    }
+  }
+  return {
+    ok: issues.every((issue) => issue.severity !== "error"),
+    weightedLength: weightedLength(posts[0] ?? ""),
+    issues,
+  }
+}
+
+export function lintText(text: string, options: LintOptions = {}): LintReport {
+  return lint([text], options)
+}
+
+export function formatReport(report: LintReport): string {
+  if (report.issues.length === 0) return `clean (${report.weightedLength} weighted)`
+  const lines = report.issues.map((issue) => {
+    const where = issue.excerpt === undefined ? "" : ` [${issue.excerpt}]`
+    return `${issue.severity === "error" ? "error" : "warn "} ${issue.rule}: ${issue.message}${where}`
+  })
+  return `${report.ok ? "ok" : "fail"} (${report.weightedLength} weighted)\n${lines.join("\n")}`
+}

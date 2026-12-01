@@ -1,0 +1,69 @@
+import { assert, it } from "@effect/vitest"
+import { lint, lintText } from "./Lint.vibe"
+
+function rulesOf(text: string): ReadonlyArray<string> {
+  return lintText(text).issues.map((issue) => issue.rule)
+}
+
+function check(name: string, run: () => void) {
+  it.effect(name, effect () => {
+    try Effect.try(run)
+  })
+}
+
+check("passes a plain specific post", () => {
+  const report = lintText(
+    "We spent 3 weeks making the compiler 40% faster. 38 of those points came from deleting one cache.",
+  )
+  assert.deepStrictEqual(report.issues, [])
+  assert.strictEqual(report.ok, true)
+})
+
+check("flags the canonical machine post", () => {
+  const rules = rulesOf("Here's the thing: it's not about speed — it's about trust. Let that sink in. 🧵 1/ #ai Agree?")
+  assert.ok(rules.includes("slop-phrase"))
+  assert.ok(rules.includes("contrast-cliche"))
+  assert.ok(rules.includes("em-dash"))
+  assert.ok(rules.includes("thread-marker"))
+  assert.ok(rules.includes("hashtag"))
+  assert.ok(rules.includes("engagement-bait"))
+  assert.strictEqual(lintText("Here's the thing").ok, false)
+})
+
+check("flags model vocabulary", () => {
+  assert.ok(rulesOf("We delve into a robust tapestry of tooling.").includes("slop-word"))
+  assert.ok(!rulesOf("The robot delivered.").includes("slop-word"))
+})
+
+check("warns on links in the body unless allowed", () => {
+  assert.ok(rulesOf("Read it here https://vibelang.sh/spec").includes("link-in-body"))
+  const allowed = lintText("Read it here https://vibelang.sh/spec", { allowLinks: true })
+  assert.ok(!allowed.issues.some((issue) => issue.rule === "link-in-body"))
+})
+
+check("warns on a question ending and an ellipsis", () => {
+  assert.ok(rulesOf("Everyone says monorepos scale. Do they?").includes("question-ending"))
+  assert.ok(rulesOf("And then it happened...").includes("ellipsis-ending"))
+})
+
+check("catches announcement voice and throat clearing", () => {
+  assert.ok(rulesOf("We're thrilled to announce our Series A.").includes("corporate-we"))
+  assert.ok(rulesOf("So, I've been thinking about build systems.").includes("throat-clearing"))
+})
+
+check("catches the breathing layout", () => {
+  assert.ok(rulesOf("One line.\n\nAnother line.\n\nA third line.").includes("breathing-layout"))
+})
+
+check("checks each post of a thread for length", () => {
+  const report = lint(["short", "fine"], { max: 10 })
+  assert.strictEqual(report.ok, true)
+  const long = lint(["this post is longer than ten"], { max: 10 })
+  assert.ok(long.issues.some((issue) => issue.rule === "length"))
+})
+
+check("enforces a voice's never list", () => {
+  const voice = { name: "Will", about: "", never: ["synergy", "we're excited"], examples: [] }
+  const report = lintText("Full synergy mode today.", { voice })
+  assert.ok(report.issues.some((issue) => issue.rule === "voice-never"))
+})

@@ -1,0 +1,40 @@
+import { assert, it } from "@effect/vitest"
+import { emojis, fits, overBy, urls, weightedLength } from "./Length.vibe"
+
+function check(name: string, run: () => void) {
+  it.effect(name, effect () => {
+    try Effect.try(run)
+  })
+}
+
+check("counts plain ascii one per character", () => {
+  assert.strictEqual(weightedLength("hello world"), 11)
+})
+
+check("charges every url 23 regardless of its length", () => {
+  assert.strictEqual(weightedLength("see https://example.com/a/very/long/path/that/goes/on ok"), 4 + 23 + 3)
+  assert.strictEqual(weightedLength("vibelang.sh"), 23)
+  assert.deepStrictEqual(urls("read vibelang.sh and https://x.com/fucory now"), ["vibelang.sh", "https://x.com/fucory"])
+})
+
+check("counts an emoji sequence as two", () => {
+  assert.strictEqual(weightedLength("ok 👍"), 3 + 2)
+  assert.strictEqual(weightedLength("👨‍👩‍👧‍👦"), 2)
+  assert.strictEqual(weightedLength("🇺🇸"), 2)
+  assert.deepStrictEqual(emojis("a 🔥 b 🧵").length, 2)
+})
+
+check("weighs CJK and other heavy scripts as two", () => {
+  assert.strictEqual(weightedLength("日本語"), 6)
+  assert.strictEqual(weightedLength("café"), 4)
+})
+
+it.effect("reports the limit", effect () => {
+  const long = try Effect.try(() => "x".repeat(300))
+  try Effect.try(() => {
+    assert.strictEqual(fits(long), false)
+    assert.strictEqual(overBy(long), 20)
+    assert.strictEqual(overBy("short"), 0)
+    assert.strictEqual(fits(long, 25000), true)
+  })
+})

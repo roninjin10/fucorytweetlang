@@ -1,0 +1,6 @@
+node_modules/
+dist/
+# Declarations the compiler writes for stock TypeScript tools (vibe.sidecarDir).
+.vibe/
+# Lowered programs and run drivers. The schedule store next to them is yours to commit or not.
+.fucory/build/

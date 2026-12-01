@@ -1,0 +1,214 @@
+// The data every fucorytweetlang program is made of. A `.tweet` file's
+// `voice`, `thought`, `rubric`, `tweet`, `thread` and `schedule` declarations
+// lower to plain values of these schemas, so the runtime, the Smithers flows
+// and the CLI all speak the same types.
+
+// Who is talking. A voice is the single biggest lever against slop: the
+// model drafts as this person, with their examples as the target register.
+export schema Voice {
+  name: string
+  handle?: string
+  about: string
+  soundsLike?: string
+  never: ReadonlyArray<string>
+  examples: ReadonlyArray<string>
+}
+
+// The raw input: a shower thought. Deliberately unpolished.
+export schema Thought {
+  name: string
+  text: string
+  context?: string
+}
+
+// How the judge scores a draft. Every dimension is 1 (bad) to 5 (great),
+// except `slop`, where 1 means none and 5 means unmistakably machine-written.
+export schema Dimension = "specificity" | "hook" | "insight" | "voice" | "clarity" | "slop" | "overall"
+
+export const DIMENSIONS: ReadonlyArray<Dimension> = [
+  "specificity",
+  "hook",
+  "insight",
+  "voice",
+  "clarity",
+  "slop",
+  "overall",
+]
+
+export schema Gate {
+  dimension: Dimension
+  op: ">=" | "<="
+  value: Schema.Finite
+}
+
+export schema Rubric {
+  name: string
+  gates: ReadonlyArray<Gate>
+}
+
+// `single` is one post. `thread` is a chain of self-replies. `long` is a
+// Premium long post (up to 25,000 weighted characters).
+export schema Format = "single" | "thread" | "long"
+
+// Live context the model may read before drafting: "x" lets Grok search X,
+// "web" lets it search the web. Empty means draft from the thought alone.
+export schema SearchSource = "x" | "web"
+
+// The default pipeline a `tweet` runs. `draft` asks the model for
+// `variants` candidates, `lint` drops the ones that trip the slop linter,
+// `judge` scores the rest, `humanize` rewrites the best one in the voice,
+// `gate` applies the rubric before anything may publish.
+export schema Stage = "draft" | "lint" | "judge" | "humanize" | "gate"
+
+export const DEFAULT_STAGES: ReadonlyArray<Stage> = ["draft", "lint", "judge", "humanize", "gate"]
+
+export schema TweetSpec {
+  name: string
+  thought: Thought
+  voice: Voice
+  format: Format
+  max: Schema.Int
+  variants: Schema.Int
+  rubric: Rubric
+  model: string
+  search: ReadonlyArray<SearchSource>
+  posts?: Schema.Int
+  stages?: ReadonlyArray<Stage>
+}
+
+// One candidate from the model. `posts` has one entry for a single post and
+// one per post for a thread. `angle` is the model's one-line statement of the
+// idea, used to de-duplicate near-identical drafts.
+export schema Draft {
+  angle: string
+  posts: ReadonlyArray<string>
+}
+
+export schema LintIssue {
+  rule: string
+  severity: "error" | "warning"
+  message: string
+  excerpt?: string
+}
+
+export schema LintReport {
+  ok: boolean
+  weightedLength: Schema.Int
+  issues: ReadonlyArray<LintIssue>
+}
+
+export schema DimensionScore {
+  dimension: Dimension
+  score: Schema.Finite
+  note: string
+}
+
+export schema Scorecard {
+  scores: ReadonlyArray<DimensionScore>
+  verdict: "publish" | "revise" | "kill"
+  strongestLine: string
+  fix: string
+}
+
+export schema Candidate {
+  draft: Draft
+  lint: LintReport
+  scorecard?: Scorecard
+}
+
+export schema GateFailure {
+  dimension: Dimension
+  op: ">=" | "<="
+  wanted: Schema.Finite
+  got: Schema.Finite
+}
+
+export schema ComposeResult {
+  spec: string
+  passed: boolean
+  best?: Candidate
+  failures: ReadonlyArray<GateFailure>
+  candidates: ReadonlyArray<Candidate>
+  model: string
+}
+
+export schema PostStatus = "pending" | "posted" | "failed" | "cancelled"
+
+// A post waiting in the schedule store. `at` is an ISO-8601 instant.
+export schema ScheduledPost {
+  id: string
+  spec: string
+  posts: ReadonlyArray<string>
+  at: string
+  status: PostStatus
+  createdAt: string
+  postedIds: ReadonlyArray<string>
+  error?: string
+}
+
+export schema Scheduled {
+  name: string
+  spec: TweetSpec
+  at: string
+}
+
+// A posted result from X: one id per post in a thread.
+export schema Posted {
+  ids: ReadonlyArray<string>
+  urls: ReadonlyArray<string>
+}
+
+export function scoreOf(scorecard: Scorecard, dimension: Dimension): number {
+  const found = scorecard.scores.find((entry) => entry.dimension === dimension)
+  return found === undefined ? 0 : found.score
+}
+
+export function gateFailures(rubric: Rubric, scorecard: Scorecard): ReadonlyArray<GateFailure> {
+  const failures: Array<GateFailure> = []
+  for (const gate of rubric.gates) {
+    const got = scoreOf(scorecard, gate.dimension)
+    const passes = gate.op === ">=" ? got >= gate.value : got <= gate.value
+    if (!passes) failures.push({ dimension: gate.dimension, op: gate.op, wanted: gate.value, got })
+  }
+  return failures
+}
+
+export const DEFAULT_RUBRIC: Rubric = {
+  name: "Default",
+  gates: [
+    { dimension: "specificity", op: ">=", value: 4 },
+    { dimension: "hook", op: ">=", value: 4 },
+    { dimension: "slop", op: "<=", value: 1 },
+    { dimension: "overall", op: ">=", value: 4 },
+  ],
+}
+
+// Used when a `tweet` names no voice. Still a person, never a brand.
+export const DEFAULT_VOICE: Voice = {
+  name: "Default",
+  about: "A working engineer who posts about what they built, measured or broke this week.",
+  soundsLike: "a senior engineer talking to peers over coffee, not a brand talking to an audience",
+  never: ["hashtags", "emoji", "engagement bait", "announcement voice", "hot takes labelled as hot takes"],
+  examples: [
+    "spent 3 weeks making the compiler 40% faster. 38 of those points came from deleting one cache.",
+    "every DSL is a confession about what the team couldn't agree on in plain code.",
+    "our biggest customer churned tuesday. not price. their new CTO wanted the thing he saw on twitter.",
+  ],
+}
+
+export const DEFAULT_MODEL = "grok-4.7"
+export const FAST_MODEL = "grok-4.3"
+
+export function defaultSpec(thought: Thought, voice: Voice): TweetSpec {
+  return {
+    name: thought.name,
+    thought,
+    voice,
+    format: "single",
+    max: 280,
+    variants: 6,
+    rubric: DEFAULT_RUBRIC,
+    model: DEFAULT_MODEL,
+    search: [],
+  }
+}

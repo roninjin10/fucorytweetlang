@@ -1,0 +1,55 @@
+import { assert, it } from "@effect/vitest"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import type { ScheduledPost } from "./Model.vibe"
+import { enqueue, fileStore, memoryStore, nextId, ScheduleStore, update } from "./Store.vibe"
+
+const post = (id: string): ScheduledPost => ({
+  id,
+  spec: "Spec",
+  posts: ["hello"],
+  at: "2026-12-02T17:00:00.000Z",
+  status: "pending",
+  createdAt: "2026-11-30T00:00:00.000Z",
+  postedIds: [],
+})
+
+it.effect("enqueues and updates in memory", effect () => {
+  provide memoryStore {
+    try enqueue(post("a"))
+    try enqueue(post("b"))
+    try update({ ...post("a"), status: "posted", postedIds: ["1"] })
+    const all = try (try ScheduleStore).all()
+    try Effect.try(() => {
+      assert.deepStrictEqual(all.map((entry) => `${entry.id}:${entry.status}`), ["a:posted", "b:pending"])
+    })
+  }
+})
+
+it.effect("derives ids from the clock and the spec name", effect () => {
+  const id = try nextId("Dsl Joke!")
+  try Effect.try(() => {
+    assert.ok(/^[0-9a-z]+-dsl-joke$/.test(id))
+  })
+})
+
+it.live("round-trips through a JSON file", () =>
+  Effect.provide(
+    scoped(effect {
+      const fs = try FileSystem.FileSystem
+      const directory = try fs.makeTempDirectoryScoped()
+      const path = `${directory}/queue/schedule.json`
+      provide fileStore(path) {
+        const empty = try (try ScheduleStore).all()
+        try enqueue(post("a"))
+        try enqueue(post("b"))
+        const saved = try (try ScheduleStore).all()
+        const text = try fs.readFileString(path)
+        try Effect.try(() => {
+          assert.deepStrictEqual(empty, [])
+          assert.deepStrictEqual(saved.map((entry) => entry.id), ["a", "b"])
+          assert.ok(text.includes("\"spec\": \"Spec\""))
+        })
+      }
+    }),
+    NodeServices.layer,
+  ))

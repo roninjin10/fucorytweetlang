@@ -1,0 +1,86 @@
+{
+  "name": "fucorytweetlang",
+  "version": "0.1.0",
+  "description": "A VibeLang superset for composing, judging and scheduling posts on X. Shower thought in, non-slop tweet out, on a schedule, with Grok and Smithers.",
+  "license": "MIT",
+  "author": "Will Cory",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/roninjin10/fucorytweetlang.git"
+  },
+  "homepage": "https://github.com/roninjin10/fucorytweetlang",
+  "bugs": {
+    "url": "https://github.com/roninjin10/fucorytweetlang/issues"
+  },
+  "keywords": [
+    "vibelang",
+    "effect",
+    "smithers",
+    "grok",
+    "twitter",
+    "x",
+    "dsl",
+    "tweets",
+    "scheduler"
+  ],
+  "bin": {
+    "fucorytweetlang": "./bin/fucorytweetlang.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./flows": {
+      "types": "./dist/flows/Flows.d.ts",
+      "default": "./dist/flows/Flows.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "src",
+    "SKILL.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "vibe",
+    "dev": "node scripts/dev.mjs",
+    "test": "vitest run",
+    "format": "vibe format --write",
+    "lint": "vibe lint -p tsconfig.test.json",
+    "check": "vibe format --check && vibe lint -p tsconfig.test.json",
+    "examples": "node bin/fucorytweetlang.mjs compile examples/shower-thought.tweet --runtime ../../src/index.vibe && node bin/fucorytweetlang.mjs compile examples/launch-thread.tweet --runtime ../../src/index.vibe && node bin/fucorytweetlang.mjs compile examples/with-main.tweet --runtime ../../src/index.vibe && vibe -p tsconfig.examples.json --noEmit",
+    "prompt": "node bin/fucorytweetlang.mjs prompt"
+  },
+  "dependencies": {
+    "@effect/platform-node": "4.1.1",
+    "@smthrs/engine": "1.0.0-rc.23",
+    "@smthrs/flows": "1.0.0-rc.23",
+    "@smthrs/plan": "1.0.0-rc.23",
+    "@smthrs/platform-node": "1.0.0-rc.23",
+    "effect": "4.1.1",
+    "vibelang": "0.0.15",
+    "vibelang-runtime": "0.0.15"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.1.1",
+    "vibelang-vite": "0.0.15",
+    "vite": "8.3.5",
+    "vitest": "5.1.0"
+  },
+  "engines": {
+    "node": "^22.22.3 || >=24.11.1"
+  },
+  "overrides": {
+    "@effect/platform-node-shared": "4.1.1",
+    "effect": "4.1.1"
+  },
+  "resolutions": {
+    "@effect/platform-node-shared": "4.1.1",
+    "effect": "4.1.1"
+  }
+}

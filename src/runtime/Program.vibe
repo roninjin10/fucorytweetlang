@@ -1,0 +1,90 @@
+// Runs a lowered `.tweet` program. The compiler turns every declaration into
+// an exported constant; this walks a module's exports, composes every
+// `TweetSpec`, and, when asked, puts every `Scheduled` into the store. It is
+// what `fucorytweetlang run` drives, and what a program's own `main` can call.
+
+import { compose, formatResult } from "./Compose.vibe"
+import type { ComposeResult, Scheduled, TweetSpec } from "./Model.vibe"
+import { Scheduled as ScheduledSchema, TweetSpec as TweetSpecSchema } from "./Model.vibe"
+import { parseInstant, toIso } from "./Schedule.vibe"
+import { enqueue, nextId } from "./Store.vibe"
+
+export interface ProgramOptions {
+  // Only compose the spec with this name.
+  readonly only?: string
+  // Print JSON instead of prose.
+  readonly json?: boolean
+  // Put passed `schedule` declarations into the schedule store.
+  readonly schedule?: boolean
+}
+
+export interface ProgramReport {
+  readonly results: ReadonlyArray<ComposeResult>
+  readonly scheduled: ReadonlyArray<string>
+}
+
+const isSpec = Schema.is(TweetSpecSchema)
+const isScheduled = Schema.is(ScheduledSchema)
+
+export function specsOf(exports: Record<string, unknown>): ReadonlyArray<TweetSpec> {
+  return Object.values(exports).filter((value): value is TweetSpec => isSpec(value))
+}
+
+export function scheduledOf(exports: Record<string, unknown>): ReadonlyArray<Scheduled> {
+  return Object.values(exports).filter((value): value is Scheduled => isScheduled(value))
+}
+
+export effect function runProgram(exports: Record<string, unknown>, options: ProgramOptions = {}) {
+  const specs = specsOf(exports).filter((spec) => options.only === undefined || spec.name === options.only)
+  const schedules = scheduledOf(exports).filter((entry) =>
+    options.only === undefined || entry.spec.name === options.only
+  )
+  const results: Array<ComposeResult> = []
+  const byName = new Map<string, ComposeResult>()
+
+  for (const spec of specs) {
+    const result = try compose(spec)
+    results.push(result)
+    byName.set(spec.name, result)
+    if (options.json === true) {
+      try Console.log(try Effect.try(() => JSON.stringify(result, null, 2)))
+    } else {
+      try Console.log(formatResult(result))
+      try Console.log("")
+    }
+  }
+
+  const scheduled: Array<string> = []
+  if (options.schedule === true) {
+    for (const entry of schedules) {
+      const result = byName.get(entry.spec.name) ?? (try compose(entry.spec))
+      const best = result.best
+      if (!result.passed || best === undefined) {
+        try Console.log(`${entry.name}: not scheduled, ${entry.spec.name} did not pass the gate`)
+        continue
+      }
+      const instant = try parseInstant(entry.at)
+      const id = try nextId(entry.spec.name)
+      const now = try Clock.currentTimeMillis
+      try enqueue({
+        id,
+        spec: entry.spec.name,
+        posts: best.draft.posts,
+        at: toIso(instant),
+        status: "pending",
+        createdAt: toIso(now),
+        postedIds: [],
+      })
+      scheduled.push(id)
+      try Console.log(`${entry.name}: scheduled ${id} for ${toIso(instant)}`)
+    }
+  } else if (schedules.length > 0 && options.json !== true) {
+    try Console.log(
+      `${schedules.length} schedule declaration${
+        schedules.length === 1 ? "" : "s"
+      } not applied; run with --schedule to enqueue.`,
+    )
+  }
+
+  return { results, scheduled } satisfies ProgramReport
+}

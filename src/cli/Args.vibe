@@ -1,0 +1,65 @@
+// A small argument parser: `--key value`, `--flag`, `--key=value`, and
+// positionals. Enough for a CLI an agent drives.
+
+export interface Parsed {
+  readonly command: string
+  readonly positionals: ReadonlyArray<string>
+  readonly flags: ReadonlyMap<string, string | true>
+}
+
+export function parseArgs(args: ReadonlyArray<string>): Parsed {
+  const positionals: Array<string> = []
+  const flags = new Map<string, string | true>()
+  let index = 0
+  while (index < args.length) {
+    const arg = args[index] ?? ""
+    if (arg === "--") {
+      positionals.push(...args.slice(index + 1))
+      break
+    }
+    if (arg.startsWith("--")) {
+      const body = arg.slice(2)
+      const equals = body.indexOf("=")
+      if (equals !== -1) {
+        flags.set(body.slice(0, equals), body.slice(equals + 1))
+        index += 1
+        continue
+      }
+      const next = args[index + 1]
+      if (next === undefined || next.startsWith("--")) {
+        flags.set(body, true)
+        index += 1
+      } else {
+        flags.set(body, next)
+        index += 2
+      }
+      continue
+    }
+    positionals.push(arg)
+    index += 1
+  }
+  const command = positionals[0] ?? "help"
+  return { command, positionals: positionals.slice(1), flags }
+}
+
+export function flagString(parsed: Parsed, name: string): string | undefined {
+  const value = parsed.flags.get(name)
+  return typeof value === "string" ? value : undefined
+}
+
+export function flagNumber(parsed: Parsed, name: string): number | undefined {
+  const value = flagString(parsed, name)
+  if (value === undefined) return undefined
+  const parsedNumber = Number(value)
+  return Number.isFinite(parsedNumber) ? parsedNumber : undefined
+}
+
+export function flagBoolean(parsed: Parsed, name: string): boolean {
+  const value = parsed.flags.get(name)
+  return value === true || value === "true" || value === "1"
+}
+
+export function flagList(parsed: Parsed, name: string): ReadonlyArray<string> {
+  const value = flagString(parsed, name)
+  return value === undefined ? [] : value.split(",").map((part) => part.trim()).filter((part) => part !== "")
+}

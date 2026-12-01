@@ -1,0 +1,170 @@
+import { assert, it } from "@effect/vitest"
+import { compose, ComposeError, rank } from "./Compose.vibe"
+import { scripted } from "./Grok.vibe"
+import type { Scorecard, TweetSpec } from "./Model.vibe"
+import { DEFAULT_RUBRIC, DEFAULT_VOICE } from "./Model.vibe"
+
+const spec: TweetSpec = {
+  name: "Joke",
+  thought: { name: "Joke", text: "my friend joked that a DSL wrote this tweet" },
+  voice: DEFAULT_VOICE,
+  format: "single",
+  max: 280,
+  variants: 3,
+  rubric: DEFAULT_RUBRIC,
+  model: "grok-4.7",
+  search: [],
+}
+
+const card = (overall: number, slop: number = 1, fix: string = ""): Scorecard => ({
+  scores: [
+    { dimension: "specificity", score: 4, note: "" },
+    { dimension: "hook", score: 4, note: "" },
+    { dimension: "insight", score: 4, note: "" },
+    { dimension: "voice", score: 4, note: "" },
+    { dimension: "clarity", score: 4, note: "" },
+    { dimension: "slop", score: slop, note: "" },
+    { dimension: "overall", score: overall, note: "" },
+  ],
+  verdict: overall >= 4 ? "publish" : "revise",
+  strongestLine: "so we built the DSL",
+  fix,
+})
+
+const drafts = {
+  candidates: [
+    { angle: "slop", posts: ["Here's the thing: it's not a joke — it's a language. #dsl"] },
+    {
+      angle: "plain",
+      posts: ["a friend joked that a DSL wrote my tweet. so we built the DSL. 412 lines of vibelang."],
+    },
+    { angle: "ok", posts: ["we built a tweet language because of one joke."] },
+  ],
+}
+
+it.effect("drafts, lints, judges, humanizes and gates", effect () => {
+  const grok = scripted([
+    drafts,
+    card(4), // judge "plain"
+    card(3), // judge "ok"
+    { angle: "plain", posts: ["a friend joked that a DSL wrote my tweet. so we built one. 412 lines of vibelang."] },
+    card(5), // judge the rewrite
+  ])
+  const result = try Effect.provide(compose(spec), grok.layer)
+  try Effect.try(() => {
+    assert.strictEqual(result.passed, true)
+    assert.strictEqual(
+      result.best?.draft.posts[0],
+      "a friend joked that a DSL wrote my tweet. so we built one. 412 lines of vibelang.",
+    )
+    assert.strictEqual(result.candidates.length, 4)
+    assert.strictEqual(grok.requests.length, 5)
+    assert.strictEqual(grok.requests[0]?.schemaName, "drafts")
+    assert.strictEqual(grok.requests[1]?.schemaName, "scorecard")
+    assert.strictEqual(grok.requests[3]?.schemaName, "rewrite")
+    assert.ok(grok.requests[0]?.system.includes(DEFAULT_VOICE.about))
+    // the slop candidate never reached the judge
+    assert.ok(grok.requests.every((request) => !request.user.includes("Here's the thing")))
+  })
+})
+
+it.effect("keeps the original when the rewrite scores lower", effect () => {
+  const grok = scripted([
+    drafts,
+    card(5),
+    card(3),
+    { angle: "plain", posts: ["a worse rewrite with a game-changer in it."] },
+    card(2),
+  ])
+  const result = try Effect.provide(compose(spec), grok.layer)
+  try Effect.try(() => {
+    assert.strictEqual(result.best?.draft.posts[0], drafts.candidates[1]?.posts[0])
+    assert.strictEqual(result.passed, true)
+  })
+})
+
+it.effect("fails the gate when the rubric is not met", effect () => {
+  const grok = scripted([
+    drafts,
+    card(3, 2),
+    card(2, 3),
+    { angle: "plain", posts: ["a friend joked that a DSL wrote my tweet. so we built one."] },
+    card(3, 2, "add a number"),
+  ])
+  const result = try Effect.provide(compose(spec), grok.layer)
+  try Effect.try(() => {
+    assert.strictEqual(result.passed, false)
+    assert.ok(result.failures.some((failure) => failure.dimension === "overall"))
+    assert.ok(result.failures.some((failure) => failure.dimension === "slop"))
+  })
+})
+
+it.effect("asks again with linter feedback when every draft is slop", effect () => {
+  const slop = {
+    candidates: [
+      { angle: "a", posts: ["Let that sink in. #ai"] },
+      { angle: "b", posts: ["We're thrilled to announce"] },
+    ],
+  }
+  const grok = scripted([
+    slop,
+    { candidates: [{ angle: "c", posts: ["the second round is clean. 3 words shorter."] }] },
+    card(4),
+    { angle: "c", posts: ["the second round is clean. 3 words shorter."] },
+    card(4),
+  ])
+  const result = try Effect.provide(compose(spec), grok.layer)
+  try Effect.try(() => {
+    assert.strictEqual(result.passed, true)
+    assert.ok(grok.requests[1]?.user.includes("Do not repeat them"))
+    assert.ok(grok.requests[1]?.user.includes("Hashtags"))
+    assert.strictEqual(result.candidates.length, 4)
+  })
+})
+
+it.effect("runs only the stages a spec asks for", effect () => {
+  const grok = scripted([drafts])
+  const result = try Effect.provide(compose({ ...spec, stages: ["draft", "lint"] }), grok.layer)
+  try Effect.try(() => {
+    assert.strictEqual(grok.requests.length, 1)
+    assert.strictEqual(result.best?.scorecard, undefined)
+    assert.strictEqual(result.passed, true)
+    assert.strictEqual(result.failures.length, 0)
+  })
+})
+
+it.effect("reports a malformed model reply as a ComposeError", effect () => {
+  const grok = scripted([{ nonsense: true }])
+  const failure = Effect.provide(compose(spec), grok.layer) catch (error) => error
+  try Effect.try(() => {
+    assert.ok(failure instanceof ComposeError)
+    if (failure instanceof ComposeError) assert.strictEqual(failure.stage, "draft")
+  })
+})
+
+it.effect("ranks by lint errors, then overall, then slop", effect () => {
+  const clean = (overall: number, slop: number) => ({
+    draft: { angle: "", posts: ["x"] },
+    lint: { ok: true, weightedLength: 1, issues: [] },
+    scorecard: card(overall, slop),
+  })
+  const dirty = {
+    draft: { angle: "", posts: ["y"] },
+    lint: { ok: false, weightedLength: 1, issues: [{ rule: "hashtag", severity: "error" as const, message: "" }] },
+    scorecard: card(5, 1),
+  }
+  const ranked = rank([dirty, clean(4, 2), clean(4, 1), clean(5, 3)])
+  try Effect.try(() => {
+    assert.deepStrictEqual(
+      ranked.map((candidate) =>
+        `${candidate.lint.ok}:${candidate.scorecard?.scores[6]?.score}:${candidate.scorecard?.scores[5]?.score}`
+      ),
+      [
+        "true:5:3",
+        "true:4:1",
+        "true:4:2",
+        "false:5:1",
+      ],
+    )
+  })
+})

@@ -1,0 +1,21 @@
+import { assert, it } from "@effect/vitest"
+import { createdId, Poster, postUrl, recording } from "./X.vibe"
+
+it.effect("posts a thread as a chain through the recording layer", effect () => {
+  const poster = recording()
+  provide poster.layer {
+    const posted = try (try Poster).post(["one", "two"])
+    try Effect.try(() => {
+      assert.deepStrictEqual(poster.posted, [["one", "two"]])
+      assert.deepStrictEqual(posted.ids, ["recorded-1-1", "recorded-1-2"])
+    })
+  }
+})
+
+it.effect("reads the created id and builds urls", effect () => {
+  try Effect.try(() => {
+    assert.strictEqual(createdId({ data: { id: "123", text: "x" } }), "123")
+    assert.strictEqual(createdId({ errors: [] }), undefined)
+    assert.strictEqual(postUrl("@fucory", "123"), "https://x.com/fucory/status/123")
+  })
+})

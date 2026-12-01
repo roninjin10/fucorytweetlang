@@ -1,0 +1,69 @@
+// Weighted tweet length, following the twitter-text v3 rules X uses to count
+// a post: most Latin, Cyrillic and Greek code points weigh 1, everything else
+// weighs 2, every URL counts as 23 (the t.co length) and an emoji sequence
+// (ZWJ joins, skin tones, keycaps, flags) counts as 2 no matter how many code
+// points it spans.
+
+export const URL_WEIGHT = 23
+export const DEFAULT_LIMIT = 280
+export const PREMIUM_LIMIT = 25000
+
+const URL_PATTERN =
+  /https?:\/\/[^\s<>"')\]]+|(?<![\w.@/])(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|sh|ai|xyz|co|app|me|so|tech|gg|tv)(?:\/[^\s<>"')\]]*)?/gi
+
+const EMOJI_PATTERN =
+  /\p{RI}\p{RI}|(?:\p{Extended_Pictographic}|[0-9#*]️?⃣)(?:️|\p{Emoji_Modifier})?(?:‍(?:\p{Extended_Pictographic})(?:️|\p{Emoji_Modifier})?)*/gu
+
+// Code point ranges that weigh 1; see twitter-text's config v3 `ranges`.
+const LIGHT_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0, 4351],
+  [8192, 8205],
+  [8208, 8223],
+  [8242, 8247],
+]
+
+function codePointWeight(codePoint: number): number {
+  for (const [start, end] of LIGHT_RANGES) {
+    if (codePoint >= start && codePoint <= end) return 1
+  }
+  return 2
+}
+
+function weighPlainText(text: string): number {
+  let total = 0
+  for (const character of text) {
+    const codePoint = character.codePointAt(0)
+    total += codePoint === undefined ? 0 : codePointWeight(codePoint)
+  }
+  return total
+}
+
+export function urls(text: string): ReadonlyArray<string> {
+  return text.match(URL_PATTERN) ?? []
+}
+
+export function emojis(text: string): ReadonlyArray<string> {
+  return (text.match(EMOJI_PATTERN) ?? []).filter((candidate) => /\p{Extended_Pictographic}|\p{RI}|⃣/u.test(candidate))
+}
+
+// The weighted length X charges for `text`.
+export function weightedLength(text: string): number {
+  const normalized = text.normalize("NFC")
+  const withoutUrls = normalized.replace(URL_PATTERN, "")
+  const urlCount = urls(normalized).length
+  const emojiCount = emojis(withoutUrls).length
+  const withoutEmoji = withoutUrls.replace(
+    EMOJI_PATTERN,
+    (match) => (/\p{Extended_Pictographic}|\p{RI}|⃣/u.test(match) ? "" : match),
+  )
+  return weighPlainText(withoutEmoji) + emojiCount * 2 + urlCount * URL_WEIGHT
+}
+
+export function fits(text: string, limit: number = DEFAULT_LIMIT): boolean {
+  return weightedLength(text) <= limit
+}
+
+// How far over the limit a text is; zero when it fits.
+export function overBy(text: string, limit: number = DEFAULT_LIMIT): number {
+  return Math.max(0, weightedLength(text) - limit)
+}

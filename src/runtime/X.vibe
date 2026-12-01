@@ -1,0 +1,114 @@
+// Publishing to X. `Poster` posts one or more texts; several texts become a
+// thread of self-replies, which the X API still allows on pay-per-use tiers
+// (replies to other people's posts do not, since February 2026). The live
+// layer uses an OAuth 2.0 user token from `X_ACCESS_TOKEN`; the dry-run layer
+// prints what it would post; the recording layer captures posts for tests.
+
+import type { Posted } from "./Model.vibe"
+
+export error PostError {
+  reason: string
+  status?: number
+  get message(): string {
+    return this.status === undefined ? this.reason : `${this.reason} (HTTP ${this.status})`
+  }
+}
+
+export service Poster {
+  post(posts: ReadonlyArray<string>): Posted!PostError
+}
+
+export const X_API = "https://api.x.com/2"
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+export function createdId(body: unknown): string | undefined {
+  if (!isRecord(body)) return undefined
+  const data = body["data"]
+  if (!isRecord(data)) return undefined
+  const id = data["id"]
+  return typeof id === "string" ? id : undefined
+}
+
+export function postUrl(handle: string, id: string): string {
+  return `https://x.com/${handle.replace(/^@/, "")}/status/${id}`
+}
+
+function describeFailure(error: unknown): string {
+  if (isRecord(error)) {
+    const parts = [error["_tag"], error["reason"], error["message"]].filter((part): part is string =>
+      typeof part === "string"
+    )
+    if (parts.length > 0) return parts.join(": ")
+  }
+  return String(error)
+}
+
+effect function createPost(client: HttpClient.HttpClient, token: string, text: string, replyTo: string | undefined) {
+  const body = replyTo === undefined ? { text } : { text, reply: { in_reply_to_tweet_id: replyTo } }
+  const request = try HttpClientRequest.bodyJson(HttpClientRequest.post(`${X_API}/tweets`), body)
+  const response = try client.execute(HttpClientRequest.bearerToken(request, token))
+  const json = try response.json
+  const id = createdId(json)
+  if (id === undefined) throw new PostError({ reason: "X returned no post id.", status: response.status })
+  return id
+}
+
+// Posts with the user token in `X_ACCESS_TOKEN`. `X_HANDLE` is only used to
+// build the URLs printed after posting.
+export const XLive = Layer.effect(
+  Poster,
+  effect {
+    const client = HttpClient.filterStatusOk(try HttpClient.HttpClient)
+    return {
+      effect post(posts) {
+        const token = Config.Redacted("X_ACCESS_TOKEN") catch effect () => {
+          throw new PostError({
+            reason: "X_ACCESS_TOKEN is not set. Posting needs an OAuth 2.0 user token with tweet.write.",
+          })
+        }
+        const handle = Config.withDefault(Config.String("X_HANDLE"), "i") catch () => "i"
+        return effect {
+          const bearer = try Effect.try(() => Redacted.value(token))
+          const ids: Array<string> = []
+          for (const text of posts) {
+            const id = try createPost(client, bearer, text, ids.at(-1))
+            ids.push(id)
+          }
+          return { ids, urls: ids.map((id) => postUrl(handle, id)) }
+        } catch effect (error) => {
+          if (error instanceof PostError) throw error
+          throw new PostError({ reason: describeFailure(error) })
+        }
+      },
+    }
+  },
+)
+
+// Prints instead of posting.
+export const DryRunPoster = Layer.succeed(Poster, {
+  effect post(posts) {
+    for (const [index, text] of posts.entries()) {
+      try Console.log(`[dry-run] ${posts.length === 1 ? "post" : `post ${index + 1}/${posts.length}`}:\n${text}\n`)
+    }
+    return { ids: posts.map((_, index) => `dry-run-${index + 1}`), urls: [] }
+  },
+})
+
+export interface RecordingPoster {
+  readonly layer: Layer.Layer<Poster>
+  readonly posted: Array<ReadonlyArray<string>>
+}
+
+export function recording(): RecordingPoster {
+  const posted: Array<ReadonlyArray<string>> = []
+  const layer = Layer.succeed(Poster, {
+    effect post(posts) {
+      posted.push(posts)
+      return { ids: posts.map((_, index) => `recorded-${posted.length}-${index + 1}`), urls: [] }
+    },
+  })
+  return { layer, posted }
+}

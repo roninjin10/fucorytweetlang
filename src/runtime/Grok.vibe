@@ -1,0 +1,165 @@
+// The model behind the pipeline. Grok is the one frontier model that can read
+// X while it drafts (the `x_search` server tool), which is what makes it the
+// right default for a tool whose output lives on X. The service is small on
+// purpose: one call that returns JSON matching a schema the caller supplies.
+// The live layer speaks the xAI Responses API over Effect's `HttpClient`;
+// the scripted layer answers from a list, for tests and offline runs.
+
+import type { SearchSource } from "./Model.vibe"
+
+export error GrokError {
+  reason: string
+  status?: number
+  get message(): string {
+    return this.status === undefined ? this.reason : `${this.reason} (HTTP ${this.status})`
+  }
+}
+
+export interface GrokRequest {
+  readonly model: string
+  readonly system: string
+  readonly user: string
+  // The name and JSON schema of the structured output.
+  readonly schemaName: string
+  readonly schema: Record<string, unknown>
+  readonly search: ReadonlyArray<SearchSource>
+  readonly effort?: "none" | "low" | "medium" | "high" | "xhigh"
+}
+
+export interface GrokReply {
+  // The decoded structured output.
+  readonly json: unknown
+  // Source URLs Grok cited when it searched.
+  readonly citations: ReadonlyArray<string>
+  readonly model: string
+}
+
+export service Grok {
+  complete(request: GrokRequest): GrokReply!GrokError
+}
+
+export const DEFAULT_BASE_URL = "https://api.x.ai/v1"
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+// Pulls the `output_text` out of a Responses API body.
+export function outputText(body: unknown): string | undefined {
+  if (!isRecord(body)) return undefined
+  const output = body["output"]
+  if (!Array.isArray(output)) return undefined
+  for (const item of output) {
+    if (!isRecord(item) || item["type"] !== "message") continue
+    const content = item["content"]
+    if (!Array.isArray(content)) continue
+    for (const part of content) {
+      if (isRecord(part) && part["type"] === "output_text" && typeof part["text"] === "string") return part["text"]
+    }
+  }
+  return undefined
+}
+
+export function citationsOf(body: unknown): ReadonlyArray<string> {
+  if (!isRecord(body)) return []
+  const citations = body["citations"]
+  return Array.isArray(citations) ? citations.filter((entry): entry is string => typeof entry === "string") : []
+}
+
+// The request body for `POST /v1/responses`.
+export function requestBody(request: GrokRequest): Record<string, unknown> {
+  const tools: Array<Record<string, unknown>> = []
+  if (request.search.includes("x")) tools.push({ type: "x_search" })
+  if (request.search.includes("web")) tools.push({ type: "web_search" })
+  return {
+    model: request.model,
+    input: [
+      { role: "system", content: request.system },
+      { role: "user", content: request.user },
+    ],
+    text: {
+      format: { type: "json_schema", name: request.schemaName, schema: request.schema, strict: true },
+    },
+    store: false,
+    include: ["no_inline_citations"],
+    ...(request.effort === undefined ? {} : { reasoning: { effort: request.effort } }),
+    ...(tools.length === 0 ? {} : { tools, max_turns: 4 }),
+  }
+}
+
+function describeFailure(error: unknown): string {
+  if (isRecord(error)) {
+    const tag = error["_tag"]
+    const message = error["message"]
+    const reason = error["reason"]
+    const parts = [tag, reason, message].filter((part): part is string => typeof part === "string")
+    if (parts.length > 0) return parts.join(": ")
+  }
+  return String(error)
+}
+
+effect function callResponses(
+  client: HttpClient.HttpClient,
+  baseUrl: string,
+  apiKey: Redacted.Redacted<string>,
+  request: GrokRequest,
+) {
+  const bare = HttpClientRequest.post(`${baseUrl}/responses`)
+  const withBody = try HttpClientRequest.bodyJson(bare, requestBody(request))
+  const key = try Effect.try(() => Redacted.value(apiKey))
+  const response = try client.execute(HttpClientRequest.bearerToken(withBody, key))
+  const body = try response.json
+  const text = outputText(body)
+  if (text === undefined) {
+    throw new GrokError({ reason: "The response carried no output_text.", status: response.status })
+  }
+  const json = try Effect.try({
+    try: () => JSON.parse(text),
+    catch: (cause) => new GrokError({ reason: `The model returned invalid JSON: ${describeFailure(cause)}` }),
+  })
+  return { json, citations: citationsOf(body), model: request.model }
+}
+
+// Reads `XAI_API_KEY` (and optionally `XAI_BASE_URL`) on first use and talks
+// to xAI. Building the layer never fails, so commands that do not need the
+// model run without a key.
+export const GrokLive = Layer.effect(
+  Grok,
+  effect {
+    const client = HttpClient.filterStatusOk(try HttpClient.HttpClient)
+    return {
+      effect complete(request) {
+        const apiKey = Config.Redacted("XAI_API_KEY") catch effect () => {
+          throw new GrokError({ reason: "XAI_API_KEY is not set. Create a key at console.x.ai and export it." })
+        }
+        const baseUrl = Config.withDefault(Config.String("XAI_BASE_URL"), DEFAULT_BASE_URL) catch () => DEFAULT_BASE_URL
+        return callResponses(client, baseUrl, apiKey, request) catch effect (error) => {
+          if (error instanceof GrokError) throw error
+          throw new GrokError({ reason: describeFailure(error) })
+        }
+      },
+    }
+  },
+)
+
+// Answers each call with the next JSON value in `replies`, and records what
+// was asked. Tests and `--offline` runs use it.
+export interface ScriptedGrok {
+  readonly layer: Layer.Layer<Grok>
+  readonly requests: Array<GrokRequest>
+}
+
+export function scripted(replies: ReadonlyArray<unknown>): ScriptedGrok {
+  const requests: Array<GrokRequest> = []
+  let index = 0
+  const layer = Layer.succeed(Grok, {
+    effect complete(request) {
+      requests.push(request)
+      const reply = replies[index]
+      index += 1
+      if (reply === undefined) throw new GrokError({ reason: `The scripted model has no reply for call ${index}.` })
+      return { json: reply, citations: [], model: `scripted:${request.model}` }
+    },
+  })
+  return { layer, requests }
+}

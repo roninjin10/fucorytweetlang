@@ -1,0 +1,24 @@
+import { assert, it } from "@effect/vitest"
+import { flagBoolean, flagList, flagNumber, flagString, parseArgs } from "./Args.vibe"
+
+it.effect("parses commands, flags and positionals", effect () => {
+  const parsed = parseArgs([
+    "draft",
+    "a shower thought",
+    "--variants",
+    "4",
+    "--search=x,web",
+    "--json",
+    "--",
+    "--literal",
+  ])
+  try Effect.try(() => {
+    assert.strictEqual(parsed.command, "draft")
+    assert.deepStrictEqual(parsed.positionals, ["a shower thought", "--literal"])
+    assert.strictEqual(flagNumber(parsed, "variants"), 4)
+    assert.deepStrictEqual(flagList(parsed, "search"), ["x", "web"])
+    assert.strictEqual(flagBoolean(parsed, "json"), true)
+    assert.strictEqual(flagString(parsed, "missing"), undefined)
+    assert.strictEqual(parseArgs([]).command, "help")
+  })
+})

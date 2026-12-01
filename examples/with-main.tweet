@@ -1,0 +1,39 @@
+// A `.tweet` file is a VibeLang module. Declarations lower to typed constants,
+// so plain VibeLang below can use them: here `main` composes the tweet, prints
+// the scorecard, and only enqueues it if the gate passed.
+//
+//   fucorytweetlang compile examples/with-main.tweet --runtime ../../src/index.vibe
+//   vibe run .fucory/build/with-main.vibe
+
+import { compose, enqueue, formatResult, live, nextId, parseInstant, toIso } from "../../src/index.vibe"
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
+
+voice Terse {
+  about "An infrastructure engineer who measures everything and writes like a changelog."
+  never "hashtags", "emoji"
+  example "p99 went from 840ms to 61ms. the fix was a missing index on org_id. the other 3 weeks were me not believing it."
+}
+
+tweet CacheDelete "we made the build 40% faster by deleting the build cache" {
+  voice Terse
+  max 200
+  variants 5
+  model "grok-4.3"
+}
+
+export effect function main() {
+  provide live({ dryRun: true }) {
+    const result = try compose(CacheDelete)
+    try Console.log(formatResult(result))
+    const best = result.best
+    if (result.passed && best !== undefined) {
+      const at = try parseInstant("2026-12-03 09:00 America/Los_Angeles")
+      const now = try Clock.currentTimeMillis
+      const id = try nextId(CacheDelete.name)
+      try enqueue({ id, spec: CacheDelete.name, posts: best.draft.posts, at: toIso(at), status: "pending", createdAt: toIso(now), postedIds: [] })
+      try Console.log(`scheduled ${id} for ${toIso(at)}`)
+    }
+  }
+}
+
+NodeRuntime.runMain(main())

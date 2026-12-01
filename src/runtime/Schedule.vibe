@@ -1,0 +1,69 @@
+// When a post goes out. X has no scheduling API, so fucorytweetlang keeps the
+// schedule itself: a `schedule` declaration names a spec and an instant, the
+// store holds composed posts with their instant, and `publishDue` posts what
+// is due whenever it runs (from a cron, a launchd job, a Claude Code routine
+// or the `daemon` command).
+
+import type { ScheduledPost } from "./Model.vibe"
+
+export error BadInstant {
+  input: string
+  reason: string
+  get message(): string {
+    return `${this.input}: ${this.reason}`
+  }
+}
+
+const LOCAL = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s+([A-Za-z_]+\/[A-Za-z_+-]+|UTC|GMT)$/
+
+// Parses an instant written as ISO-8601 with an offset ("2026-12-02T09:00:00-08:00",
+// "2026-12-02T17:00:00Z") or as a wall-clock time plus an IANA zone
+// ("2026-12-02 09:00 America/Los_Angeles"). Returns epoch milliseconds.
+export effect function parseInstant(input: string) {
+  const trimmed = input.trim()
+  const local = trimmed.match(LOCAL)
+  if (local !== null) {
+    const zoneName = local[7] ?? "UTC"
+    const zone = DateTime.zoneMakeNamed(zoneName)
+    if (Option.isNone(zone)) throw new BadInstant({ input, reason: `Unknown time zone ${zoneName}.` })
+    const wall = `${local[1]}-${local[2]}-${local[3]}T${local[4]}:${local[5]}:${local[6] ?? "00"}`
+    const zoned = DateTime.makeZoned(wall, { timeZone: zone.value, adjustForTimeZone: true })
+    if (Option.isNone(zoned)) throw new BadInstant({ input, reason: "Not a valid date and time." })
+    return DateTime.toEpochMillis(zoned.value)
+  }
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(trimmed)) {
+    const parsed = DateTime.make(trimmed)
+    if (Option.isNone(parsed)) throw new BadInstant({ input, reason: "Not a valid ISO instant." })
+    return DateTime.toEpochMillis(parsed.value)
+  }
+  throw new BadInstant({
+    input,
+    reason:
+      "Write an ISO instant with an offset (2026-12-02T09:00:00-08:00) or a wall-clock time and IANA zone (2026-12-02 09:00 America/Los_Angeles).",
+  })
+}
+
+export function toIso(epochMillis: number): string {
+  const made = DateTime.make(epochMillis)
+  return Option.isSome(made) ? DateTime.formatIso(made.value) : String(epochMillis)
+}
+
+// Posts whose instant has passed and that are still pending, oldest first.
+export function due(posts: ReadonlyArray<ScheduledPost>, nowMillis: number): ReadonlyArray<ScheduledPost> {
+  return posts
+    .filter((post) => post.status === "pending" && Date.parse(post.at) <= nowMillis)
+    .sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
+}
+
+export function upcoming(posts: ReadonlyArray<ScheduledPost>, nowMillis: number): ReadonlyArray<ScheduledPost> {
+  return posts
+    .filter((post) => post.status === "pending" && Date.parse(post.at) > nowMillis)
+    .sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
+}
+
+export function describe(post: ScheduledPost): string {
+  const first = post.posts[0] ?? ""
+  const preview = first.length > 60 ? `${first.slice(0, 57)}...` : first
+  const extra = post.posts.length > 1 ? ` (+${post.posts.length - 1} more)` : ""
+  return `${post.id}  ${post.status.padEnd(9)} ${post.at}  ${post.spec}: ${preview}${extra}`
+}

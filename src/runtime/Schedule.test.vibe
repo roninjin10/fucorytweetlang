@@ -1,0 +1,47 @@
+import { assert, it } from "@effect/vitest"
+import { BadInstant, due, parseInstant, toIso, upcoming } from "./Schedule.vibe"
+import type { ScheduledPost } from "./Model.vibe"
+
+const post = (id: string, at: string, status: ScheduledPost["status"] = "pending"): ScheduledPost => ({
+  id,
+  spec: "Spec",
+  posts: ["hello"],
+  at,
+  status,
+  createdAt: "2026-11-30T00:00:00.000Z",
+  postedIds: [],
+})
+
+it.effect("parses wall-clock time in a zone", effect () => {
+  const la = try parseInstant("2026-12-02 09:00 America/Los_Angeles")
+  const iso = try parseInstant("2026-12-02T17:00:00Z")
+  const offset = try parseInstant("2026-12-02T09:00:00-08:00")
+  try Effect.try(() => {
+    assert.strictEqual(la, iso)
+    assert.strictEqual(offset, iso)
+    assert.strictEqual(toIso(iso), "2026-12-02T17:00:00.000Z")
+  })
+})
+
+it.effect("rejects bad instants with a reason", effect () => {
+  const zone = parseInstant("2026-12-02 09:00 Mars/Olympus") catch (error) => error
+  const shape = parseInstant("tomorrow at 9") catch (error) => error
+  try Effect.try(() => {
+    assert.ok(zone instanceof BadInstant)
+    assert.ok(shape instanceof BadInstant)
+  })
+})
+
+it.effect("selects due and upcoming posts in order", effect () => {
+  const posts = [
+    post("c", "2026-12-03T00:00:00.000Z"),
+    post("a", "2026-12-01T00:00:00.000Z"),
+    post("b", "2026-12-02T00:00:00.000Z"),
+    post("done", "2026-12-01T00:00:00.000Z", "posted"),
+  ]
+  const now = Date.parse("2026-12-02T12:00:00.000Z")
+  try Effect.try(() => {
+    assert.deepStrictEqual(due(posts, now).map((entry) => entry.id), ["a", "b"])
+    assert.deepStrictEqual(upcoming(posts, now).map((entry) => entry.id), ["c"])
+  })
+})

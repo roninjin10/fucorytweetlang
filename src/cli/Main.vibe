@@ -1,0 +1,385 @@
+// The `fucorytweetlang` command. An agent drives this: it compiles `.tweet`
+// programs, turns a shower thought into a scored post, lints text, keeps the
+// schedule and posts what is due.
+
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { lower } from "../compiler/Lower.vibe"
+import { compose, formatResult } from "../runtime/Compose.vibe"
+import { formatReport, lintText } from "../runtime/Lint.vibe"
+import { Grok } from "../runtime/Grok.vibe"
+import { live } from "../runtime/Live.vibe"
+import type { Format, SearchSource, TweetSpec, Voice } from "../runtime/Model.vibe"
+import { DEFAULT_MODEL, DEFAULT_RUBRIC, DEFAULT_VOICE, Voice as VoiceSchema } from "../runtime/Model.vibe"
+import { describe, due, parseInstant, toIso, upcoming } from "../runtime/Schedule.vibe"
+import { DEFAULT_STORE_PATH, enqueue, nextId, ScheduleStore, update } from "../runtime/Store.vibe"
+import { Poster } from "../runtime/X.vibe"
+import { flagBoolean, flagList, flagNumber, flagString, parseArgs, type Parsed } from "./Args.vibe"
+import { argv, exitWith, packageRoot, runInherited, vibeBinary } from "./Host.ts"
+
+export error UsageError {
+  message: string
+}
+
+const USAGE = `fucorytweetlang: a VibeLang superset for composing, judging and scheduling posts on X
+
+  fucorytweetlang compile <file.tweet> [--out <file.vibe>] [--runtime <module>]
+      Lower a .tweet program to VibeLang. Default output: .fucory/build/<name>.vibe
+
+  fucorytweetlang run <file.tweet> [--only <Name>] [--schedule] [--json] [--runtime <module>] [--live]
+      Compile, then compose every tweet and thread the program exports.
+      --schedule enqueues every schedule declaration whose tweet passed the gate.
+
+  fucorytweetlang draft "<shower thought>" [--voice <voice.json>] [--variants 6] [--max 280]
+      [--thread <posts>] [--long] [--model grok-4.7] [--search x,web] [--context "<text>"] [--json]
+      Shower thought in, scored post out. Nothing is posted.
+
+  fucorytweetlang lint "<text>" [--max 280] [--allow-links]
+      Run the anti-slop linter. Exit code 1 on errors.
+
+  fucorytweetlang schedule add --at "<when>" "<post>" ["<post 2>" ...]
+  fucorytweetlang schedule list
+  fucorytweetlang schedule cancel <id>
+      Keep the queue. <when> is "2026-12-02 09:00 America/Los_Angeles" or an ISO instant.
+
+  fucorytweetlang publish-due [--live]
+  fucorytweetlang daemon [--every 60] [--live]
+      Post what is due. Without --live nothing leaves the machine.
+
+  fucorytweetlang post "<post>" ["<post 2>" ...] [--live]
+      Post now.
+
+  fucorytweetlang prompt
+      Print the prompt an agent reads to learn fucorytweetlang (SKILL.md).
+
+Environment: XAI_API_KEY for Grok. X_ACCESS_TOKEN (OAuth 2.0 user token with tweet.write) and X_HANDLE for --live.
+Store: ${DEFAULT_STORE_PATH} (override with --store <path>).`
+
+const BUILD_TSCONFIG = `{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "skipLibCheck": true,
+    "allowArbitraryExtensions": true,
+    "noEmit": true,
+    "types": []
+  },
+  "include": ["./*.vibe"],
+  "vibe": { "sidecarDir": ".vibe" }
+}
+`
+
+function baseName(path: string): string {
+  const file = path.split("/").at(-1) ?? path
+  return file.replace(/\.tweet$/, "")
+}
+
+effect function readVoice(path: string | undefined) {
+  if (path === undefined) return DEFAULT_VOICE
+  const fs = try FileSystem.FileSystem
+  const text = try fs.readFileString(path)
+  const raw = try Effect.try({
+    try: () => JSON.parse(text),
+    catch: () => new UsageError({ message: `${path} is not JSON.` }),
+  })
+  return try Schema.decodeUnknownEffect(VoiceSchema)(raw)
+}
+
+effect function compileCommand(parsed: Parsed) {
+  const input = parsed.positionals[0]
+  if (input === undefined) throw new UsageError({ message: "compile needs a .tweet file." })
+  const fs = try FileSystem.FileSystem
+  const source = try fs.readFileString(input)
+  const runtime = flagString(parsed, "runtime")
+  const lowered = try lower(source, runtime === undefined ? {} : { runtime })
+  const out = flagString(parsed, "out") ?? `.fucory/build/${baseName(input)}.vibe`
+  const directory = out.includes("/") ? out.slice(0, out.lastIndexOf("/")) : "."
+  try fs.makeDirectory(directory, { recursive: true })
+  try fs.writeFileString(out, lowered.code)
+  try Console.log(
+    `${input} -> ${out} (${lowered.declarations.length} declaration${lowered.declarations.length === 1 ? "" : "s"}: ${
+      lowered.declarations.map((declaration) => `${declaration.kind} ${declaration.name}`).join(", ")
+    })`,
+  )
+  return out
+}
+
+effect function runCommand(parsed: Parsed) {
+  const input = parsed.positionals[0]
+  if (input === undefined) throw new UsageError({ message: "run needs a .tweet file." })
+  const fs = try FileSystem.FileSystem
+  const source = try fs.readFileString(input)
+  const runtime = flagString(parsed, "runtime") ?? "fucorytweetlang"
+  const lowered = try lower(source, { runtime })
+  const name = baseName(input)
+  const buildDirectory = ".fucory/build"
+  try fs.makeDirectory(buildDirectory, { recursive: true })
+  const program = `${buildDirectory}/${name}.vibe`
+  try fs.writeFileString(program, lowered.code)
+  const only = flagString(parsed, "only")
+  const store = flagString(parsed, "store")
+  const options = [
+    ...(only === undefined ? [] : [`only: ${try Effect.try(() => JSON.stringify(only))}`]),
+    ...(flagBoolean(parsed, "schedule") ? ["schedule: true"] : []),
+    ...(flagBoolean(parsed, "json") ? ["json: true"] : []),
+  ]
+  const liveOptions = [
+    `dryRun: ${flagBoolean(parsed, "live") ? "false" : "true"}`,
+    ...(store === undefined ? [] : [`storePath: ${try Effect.try(() => JSON.stringify(store))}`]),
+  ]
+  const runtimeImport = try Effect.try(() => JSON.stringify(runtime))
+  const driver = `${buildDirectory}/${name}.run.vibe`
+  const driverSource = [
+    `// Generated by fucorytweetlang run. Edit ${input} instead.`,
+    `import * as NodeRuntime from "@effect/platform-node/NodeRuntime"`,
+    `import { live, runProgram } from ${runtimeImport}`,
+    `import * as program from "./${name}.vibe"`,
+    ``,
+    `NodeRuntime.runMain(Effect.provide(runProgram(program, { ${options.join(", ")} }), live({ ${
+      liveOptions.join(", ")
+    } })))`,
+    ``,
+  ].join("\n")
+  try fs.writeFileString(driver, driverSource)
+  // `vibe run` needs a project that includes the driver; the build directory gets its own.
+  const projectPath = `${buildDirectory}/tsconfig.json`
+  try fs.writeFileString(projectPath, BUILD_TSCONFIG)
+  const path = try Path.Path
+  try Console.log(`${input} -> ${program}; running ${driver}`)
+  const vibe = try Effect.try({
+    try: () => vibeBinary(),
+    catch: () =>
+      new UsageError({ message: "Cannot find the vibelang package. Install fucorytweetlang's dependencies." }),
+  })
+  const code = try runInherited(vibe, ["run", driver], { VIBELANG_PROJECT: path.resolve(projectPath) })
+  return code
+}
+
+effect function draftCommand(parsed: Parsed) {
+  const text = parsed.positionals.join(" ").trim()
+  if (text === "") throw new UsageError({ message: "draft needs the shower thought as its argument." })
+  const voice: Voice = try readVoice(flagString(parsed, "voice"))
+  const threadPosts = flagNumber(parsed, "thread")
+  const format: Format = threadPosts !== undefined ? "thread" : flagBoolean(parsed, "long") ? "long" : "single"
+  const search = flagList(parsed, "search").filter((source): source is SearchSource =>
+    source === "x" || source === "web"
+  )
+  const context = flagString(parsed, "context")
+  const spec: TweetSpec = {
+    name: flagString(parsed, "name") ?? "Draft",
+    thought: context === undefined ? { name: "Draft", text } : { name: "Draft", text, context },
+    voice,
+    format,
+    max: flagNumber(parsed, "max") ?? (format === "long" ? 25000 : 280),
+    variants: flagNumber(parsed, "variants") ?? 6,
+    rubric: DEFAULT_RUBRIC,
+    model: flagString(parsed, "model") ?? DEFAULT_MODEL,
+    search,
+    ...(threadPosts === undefined ? {} : { posts: threadPosts }),
+  }
+  const result = try compose(spec)
+  if (flagBoolean(parsed, "json")) {
+    try Console.log(try Effect.try(() => JSON.stringify(result, null, 2)))
+  } else {
+    try Console.log(formatResult(result))
+  }
+  return result.passed ? 0 : 2
+}
+
+effect function lintCommand(parsed: Parsed) {
+  const text = parsed.positionals.join("\n\n")
+  if (text.trim() === "") throw new UsageError({ message: "lint needs the text as its argument." })
+  const report = lintText(text, {
+    ...(flagNumber(parsed, "max") === undefined ? {} : { max: flagNumber(parsed, "max") }),
+    allowLinks: flagBoolean(parsed, "allow-links"),
+  })
+  try Console.log(formatReport(report))
+  return report.ok ? 0 : 1
+}
+
+effect function scheduleCommand(parsed: Parsed) {
+  const action = parsed.positionals[0] ?? "list"
+  const store = try ScheduleStore
+  switch (action) {
+    case "add": {
+      const at = flagString(parsed, "at")
+      const posts = parsed.positionals.slice(1)
+      if (at === undefined || posts.length === 0) {
+        throw new UsageError({ message: "schedule add needs --at and at least one post." })
+      }
+      const instant = try parseInstant(at)
+      const report = lintText(posts.join("\n\n"))
+      if (!report.ok && !flagBoolean(parsed, "force")) {
+        try Console.log(formatReport(report))
+        throw new UsageError({ message: "The post fails the linter. Fix it, or pass --force." })
+      }
+      const id = try nextId(flagString(parsed, "name") ?? "manual")
+      const now = try Clock.currentTimeMillis
+      const post = try enqueue({
+        id,
+        spec: flagString(parsed, "name") ?? "manual",
+        posts,
+        at: toIso(instant),
+        status: "pending",
+        createdAt: toIso(now),
+        postedIds: [],
+      })
+      try Console.log(`scheduled ${post.id} for ${post.at}`)
+      return 0
+    }
+    case "cancel": {
+      const id = parsed.positionals[1]
+      if (id === undefined) throw new UsageError({ message: "schedule cancel needs an id." })
+      const all = try store.all()
+      const found = all.find((post) => post.id === id)
+      if (found === undefined) throw new UsageError({ message: `No scheduled post ${id}.` })
+      try update({ ...found, status: "cancelled" })
+      try Console.log(`cancelled ${id}`)
+      return 0
+    }
+    case "list": {
+      const all = try store.all()
+      const now = try Clock.currentTimeMillis
+      const pending = [...due(all, now), ...upcoming(all, now)]
+      const done = all.filter((post) => post.status !== "pending")
+      if (all.length === 0) {
+        try Console.log("The schedule is empty.")
+        return 0
+      }
+      for (const post of pending) {
+        try Console.log(`${Date.parse(post.at) <= now ? "due     " : "upcoming"} ${describe(post)}`)
+      }
+      for (const post of done) try Console.log(`         ${describe(post)}`)
+      return 0
+    }
+    default:
+      throw new UsageError({ message: `schedule ${action} is not a command. Use add, list or cancel.` })
+  }
+}
+
+effect function publishDue() {
+  const store = try ScheduleStore
+  const poster = try Poster
+  const now = try Clock.currentTimeMillis
+  const posts = due(try store.all(), now)
+  if (posts.length === 0) {
+    try Console.log(`nothing due at ${toIso(now)}`)
+    return 0
+  }
+  let failures = 0
+  for (const post of posts) {
+    const outcome = try exit(poster.post(post.posts))
+    const handled = match (outcome) {
+      when Exit.Success(let posted): effect {
+        try update({ ...post, status: "posted", postedIds: posted.ids })
+        try Console.log(`posted ${post.id}${posted.urls.length === 0 ? "" : ` ${posted.urls.join(" ")}`}`)
+        return 0
+      };
+      when Exit.Failure(let cause): effect {
+        const reason = Cause.pretty(cause)
+        try update({ ...post, status: "failed", error: reason })
+        try Console.log(`failed ${post.id}: ${reason}`)
+        return 1
+      };
+    }
+    failures += try handled
+  }
+  return failures === 0 ? 0 : 1
+}
+
+effect function daemonCommand(parsed: Parsed) {
+  const every = flagNumber(parsed, "every") ?? 60
+  try Console.log(
+    `checking the schedule every ${every}s (${flagBoolean(parsed, "live") ? "live" : "dry run"}). ctrl-c to stop.`,
+  )
+  while (true) {
+    try publishDue()
+    try sleep(Duration.seconds(every))
+  }
+}
+
+effect function postCommand(parsed: Parsed) {
+  const posts = parsed.positionals
+  if (posts.length === 0) throw new UsageError({ message: "post needs at least one post." })
+  const report = lintText(posts.join("\n\n"))
+  if (!report.ok && !flagBoolean(parsed, "force")) {
+    try Console.log(formatReport(report))
+    throw new UsageError({ message: "The post fails the linter. Fix it, or pass --force." })
+  }
+  const poster = try Poster
+  const posted = try poster.post(posts)
+  try Console.log(`posted ${posted.ids.join(", ")}${posted.urls.length === 0 ? "" : `\n${posted.urls.join("\n")}`}`)
+  return 0
+}
+
+effect function promptCommand() {
+  const fs = try FileSystem.FileSystem
+  const path = `${packageRoot()}/SKILL.md`
+  const text = try fs.readFileString(path)
+  try Console.log(text)
+  return 0
+}
+
+effect function dispatch(parsed: Parsed) {
+  switch (parsed.command) {
+    case "compile":
+      try compileCommand(parsed)
+      return 0
+    case "run":
+      return try runCommand(parsed)
+    case "draft":
+      return try draftCommand(parsed)
+    case "lint":
+      return try lintCommand(parsed)
+    case "schedule":
+      return try scheduleCommand(parsed)
+    case "publish-due":
+      return try publishDue()
+    case "daemon":
+      return try daemonCommand(parsed)
+    case "post":
+      return try postCommand(parsed)
+    case "prompt":
+      return try promptCommand()
+    case "help":
+    case "--help":
+    case "-h":
+      try Console.log(USAGE)
+      return 0
+    default:
+      throw new UsageError({ message: `${parsed.command} is not a command.\n\n${USAGE}` })
+  }
+}
+
+export effect function main() {
+  const parsed = parseArgs(argv())
+  const layer = live({
+    dryRun: !flagBoolean(parsed, "live"),
+    ...(flagString(parsed, "store") === undefined ? {} : { storePath: flagString(parsed, "store") }),
+  })
+  const code = Effect.provide(dispatch(parsed), layer) catch effect (error) => {
+    if (error instanceof UsageError) {
+      try Console.error(error.message)
+      return 64
+    }
+    const tag = typeof error === "object" && error !== null && "_tag" in error ? String(error._tag) : "Error"
+    const reason = typeof error === "object" && error !== null && "reason" in error
+      ? String(error.reason)
+      : typeof error === "object" && error !== null && "message" in error
+      ? String(error.message)
+      : String(error)
+    if (tag === "ConfigError" || reason.includes("XAI_API_KEY") || reason.includes("X_ACCESS_TOKEN")) {
+      try Console.error(
+        `${tag}: ${reason}\nSet XAI_API_KEY for Grok, and X_ACCESS_TOKEN plus X_HANDLE to post with --live.`,
+      )
+      return 78
+    }
+    try Console.error(`${tag}: ${reason}`)
+    return 1
+  }
+  try exitWith(code)
+}
+
+NodeRuntime.runMain(Effect.provide(main(), NodeServices.layer))
