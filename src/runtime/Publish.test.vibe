@@ -1,0 +1,59 @@
+import { assert, it } from "@effect/vitest"
+import type { ScheduledPost } from "./Model.vibe"
+import { publishDue } from "./Publish.vibe"
+import { enqueue, memoryStore, ScheduleStore } from "./Store.vibe"
+import { Poster, PostError } from "./X.vibe"
+
+const scheduled = (
+  id: string,
+  at: string,
+  text: string,
+  status: ScheduledPost["status"] = "pending",
+): ScheduledPost => ({
+  id,
+  spec: "Spec",
+  posts: [text],
+  at,
+  status,
+  createdAt: "2026-12-01T00:00:00.000Z",
+  postedIds: [],
+})
+
+it.effect("publishes due posts oldest first, skips future/done, and records partial failures", effect () => {
+  const seen: Array<ReadonlyArray<string>> = []
+  const poster = Layer.succeed(Poster, {
+    effect post(posts) {
+      seen.push(posts)
+      if (posts[0]?.includes("explode") === true) {
+        throw new PostError({ reason: "rate limited", status: 429 })
+      }
+      return { ids: [`id-${seen.length}`], urls: [`https://x.com/fucory/status/id-${seen.length}`] }
+    },
+  })
+  provide Layer.mergeAll(memoryStore, poster) {
+    try TestClock.setTime(Date.parse("2026-12-02T12:00:00.000Z"))
+    try enqueue(scheduled("later", "2026-12-02T11:00:00.000Z", "second due post"))
+    try enqueue(scheduled("boom", "2026-12-02T10:00:00.000Z", "explode on first due"))
+    try enqueue(scheduled("future", "2026-12-03T00:00:00.000Z", "not due yet"))
+    try enqueue(scheduled("done", "2026-12-01T00:00:00.000Z", "already out", "posted"))
+
+    const report = try publishDue()
+    const stored = try (try ScheduleStore).all()
+    try Effect.try(() => {
+      assert.strictEqual(report.at, "2026-12-02T12:00:00.000Z")
+      assert.deepStrictEqual(seen, [["explode on first due"], ["second due post"]])
+      assert.deepStrictEqual(
+        report.outcomes.map((o) => `${o.id}:${o.status}`),
+        ["boom:failed", "later:posted"],
+      )
+      assert.ok(report.outcomes[0]?.error?.includes("rate limited") === true)
+      assert.deepStrictEqual(report.outcomes[1]?.urls, ["https://x.com/fucory/status/id-2"])
+      const byId = new Map(stored.map((p) => [p.id, p]))
+      assert.strictEqual(byId.get("boom")?.status, "failed")
+      assert.strictEqual(byId.get("later")?.status, "posted")
+      assert.deepStrictEqual(byId.get("later")?.postedIds, ["id-2"])
+      assert.strictEqual(byId.get("future")?.status, "pending")
+      assert.strictEqual(byId.get("done")?.status, "posted")
+    })
+  }
+})

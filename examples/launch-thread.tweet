@@ -3,7 +3,7 @@
 // for live context before drafting.
 //
 //   fucorytweetlang run examples/launch-thread.tweet --schedule --runtime ../../src/index.vibe
-//   fucorytweetlang publish-due --dry-run
+//   fucorytweetlang publish-due
 
 voice Will {
   handle "@fucory"

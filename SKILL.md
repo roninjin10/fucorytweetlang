@@ -110,24 +110,24 @@ Each form lowers to one typed constant: `voice` to `Voice`, `thought` to `Though
 ## Commands
 
 ```sh
-fucorytweetlang compile <file.tweet> [--out <file.vibe>]     # lower only
-fucorytweetlang run <file.tweet> [--only Name] [--schedule] [--json]
-fucorytweetlang draft "<thought>" [--voice v.json] [--variants 6] [--max 280] [--thread 4] [--long] [--search x,web] [--context "..."] [--json]
+fucorytweetlang compile <file.tweet> [--out <file.vibe>] [--runtime <module>]   # lower only
+fucorytweetlang run <file.tweet> [--only Name] [--schedule] [--json] [--runtime <module>] [--live]
+fucorytweetlang draft "<thought>" [--voice v.json] [--variants 6] [--max 280] [--thread 4] [--long] [--model grok-4.7] [--search x,web] [--context "..."] [--json]
 fucorytweetlang lint "<text>" [--max 280] [--allow-links]    # exit 1 on errors
-fucorytweetlang schedule add --at "<when>" "<post>" ["<post 2>" ...]
+fucorytweetlang schedule add --at "<when>" [--name <name>] [--force] "<post>" ["<post 2>" ...]
 fucorytweetlang schedule list
 fucorytweetlang schedule cancel <id>
 fucorytweetlang publish-due [--live]
 fucorytweetlang daemon [--every 60] [--live]
-fucorytweetlang post "<post>" ["<post 2>" ...] [--live]
+fucorytweetlang post "<post>" ["<post 2>" ...] [--force] [--live]
 fucorytweetlang tweets import <data/tweets.js | archive.zip | folder> [--handle you]
 fucorytweetlang tweets pull [--limit 1000] | stats
 fucorytweetlang voice derive [--name Will] [--examples 12] [--out voice.json] | show
-fucorytweetlang deck [--port 4040] [--live]
+fucorytweetlang deck [--port 4040] [--host 127.0.0.1] [--live]
 fucorytweetlang prompt                                       # prints this file
 ```
 
-`run` composes every `tweet` and `thread` the file exports and prints each result. With `--schedule` it also enqueues every `schedule` whose tweet passed the gate. The queue lives in `.fucory/schedule.json` (`--store <path>` to move it). `publish-due` posts everything whose instant has passed; run it from cron, launchd, a Claude Code routine, or keep `daemon` running. Several posts given to `schedule add` or `post` become a thread of self-replies.
+`run` composes every `tweet` and `thread` the file exports and prints each result. With `--schedule` it also enqueues every `schedule` whose tweet passed the gate. The queue lives in `.fucory/schedule.json` (`--store <path>` or `FUCORY_STORE` to move it). `publish-due` posts everything whose instant has passed; run it from cron, launchd, a Claude Code routine, or keep `daemon` running. Several posts given to `schedule add` or `post` become a thread of self-replies. The deck binds `127.0.0.1` by default and rejects cross-origin mutating requests.
 
 Without `--live`, posting prints `[dry-run]` and nothing leaves the machine. Always do a dry run first and show the person the text before adding `--live`.
 

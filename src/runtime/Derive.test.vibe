@@ -1,0 +1,50 @@
+import { assert, it } from "@effect/vitest"
+import type { Post } from "./Corpus.vibe"
+import { DeriveError, deriveVoice } from "./Derive.vibe"
+import { scripted } from "./Grok.vibe"
+import { DEFAULT_VOICE } from "./Model.vibe"
+
+const samplePost: Post = {
+  id: "1",
+  text: "spent 3 weeks making the compiler 40% faster. 38 of those points came from deleting one cache.",
+  createdAt: "2026-11-30T10:00:00.000Z",
+  likes: 200,
+  reposts: 20,
+  replies: 10,
+  isReply: false,
+  isRepost: false,
+}
+
+it.effect("derives a voice and deduplicates never entries case-insensitively", effect () => {
+  const grok = scripted([{
+    about: "  Builds compilers and measures speedups. ",
+    soundsLike: " dry, lowercase, concrete ",
+    never: ["Hashtags.", "exclamation marks.", "   ", "EMOJI"],
+  }])
+  provide grok.layer {
+    const base = { ...DEFAULT_VOICE, name: "Will", handle: "@fucory", never: ["hashtags", "emoji"] }
+    const derived = try deriveVoice(base, [samplePost], { examples: 5 })
+    try Effect.try(() => {
+      assert.strictEqual(derived.name, "Will")
+      assert.strictEqual(derived.handle, "@fucory")
+      assert.strictEqual(derived.about, "Builds compilers and measures speedups.")
+      assert.strictEqual(derived.soundsLike, "dry, lowercase, concrete")
+      assert.deepStrictEqual(derived.never, ["hashtags", "emoji", "exclamation marks"])
+      assert.deepStrictEqual(derived.examples, [samplePost.text])
+    })
+  }
+})
+
+it.effect("fails with DeriveError on an empty corpus or unexpected model shape", effect () => {
+  const grok = scripted([{ wrong: true }])
+  provide grok.layer {
+    const empty = try exit(deriveVoice(DEFAULT_VOICE, []))
+    const malformed = try exit(deriveVoice(DEFAULT_VOICE, [samplePost]))
+    try Effect.try(() => {
+      assert.ok(Exit.isFailure(empty))
+      if (Exit.isFailure(empty)) assert.ok(Cause.squash(empty.cause) instanceof DeriveError)
+      assert.ok(Exit.isFailure(malformed))
+      if (Exit.isFailure(malformed)) assert.ok(Cause.squash(malformed.cause) instanceof DeriveError)
+    })
+  }
+})

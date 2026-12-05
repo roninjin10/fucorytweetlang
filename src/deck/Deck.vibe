@@ -3,8 +3,8 @@
 // Every route is an Effect over the runtime services, so the same handlers run
 // against memory stores and a scripted model in tests.
 
-import { compose, formatResult } from "../runtime/Compose.vibe"
-import { parseArchive, stats, topExamples, voiceWithExamples } from "../runtime/Corpus.vibe"
+import { compose } from "../runtime/Compose.vibe"
+import { byEngagement, parseArchive, stats, topExamples, voiceWithExamples } from "../runtime/Corpus.vibe"
 import { deriveVoice } from "../runtime/Derive.vibe"
 import { lint } from "../runtime/Lint.vibe"
 import type { ScheduledPost, TweetSpec } from "../runtime/Model.vibe"
@@ -238,8 +238,9 @@ effect function postDraftNow(id: string) {
 effect function importArchive(body: ImportBody) {
   const posts = try parseArchive(body.text)
   const now = try Clock.currentTimeMillis
+  const handle = body.handle?.trim().replace(/^@/, "")
   const corpus = {
-    ...(body.handle === undefined ? {} : { handle: body.handle }),
+    ...(handle === undefined || handle === "" ? {} : { handle }),
     source: "archive" as const,
     importedAt: toIso(now),
     posts,
@@ -413,10 +414,7 @@ export const Routes = Layer.mergeAll(
     "/api/corpus",
     reply(effect {
       const corpus = try (try CorpusStore).load()
-      const sorted = [...corpus.posts].sort((left, right) =>
-        (right.likes + 3 * right.reposts) - (left.likes + 3 * left.reposts)
-      )
-      return { ...corpus, posts: sorted.slice(0, 200) }
+      return { ...corpus, posts: byEngagement(corpus.posts).slice(0, 200) }
     }),
   ),
   HttpRouter.add("POST", "/api/voice/derive", reply(derive())),
@@ -430,5 +428,3 @@ export function pageRoute(html: string) {
 export function app(html: string) {
   return Layer.mergeAll(Routes, pageRoute(html))
 }
-
-export { formatResult }

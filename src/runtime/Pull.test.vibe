@@ -1,0 +1,89 @@
+import { assert, it } from "@effect/vitest"
+import { pullOwnPosts } from "./Pull.vibe"
+import { PostError } from "./X.vibe"
+
+function jsonResponse(request: HttpClientRequest.HttpClientRequest, text: string, status: number = 200) {
+  return HttpClientResponse.fromWeb(
+    request,
+    HttpServerResponse.toWeb(HttpServerResponse.text(text, { status, contentType: "application/json" })),
+  )
+}
+
+it.effect("paginates user tweets up to limit and redacts X_ACCESS_TOKEN on failure", effect () => {
+  const secret = "x-oauth-secret-value-8888"
+  const meBody = try Effect.try(() => JSON.stringify({ data: { id: "42", username: "fucory" } }))
+  const page1Body = try Effect.try(() =>
+    JSON.stringify({
+      data: [
+        { id: "1", text: "first post", created_at: "2026-12-01T00:00:00.000Z", public_metrics: { like_count: 10 } },
+        { id: "2", text: "second post", created_at: "2026-12-01T01:00:00.000Z", public_metrics: { like_count: 5 } },
+      ],
+      meta: { next_token: "page-2" },
+    })
+  )
+  const page2Body = try Effect.try(() =>
+    JSON.stringify({
+      data: [
+        { id: "3", text: "third post", created_at: "2026-12-01T02:00:00.000Z", public_metrics: { like_count: 2 } },
+        { id: "4", text: "fourth post", created_at: "2026-12-01T03:00:00.000Z", public_metrics: { like_count: 1 } },
+      ],
+      meta: {},
+    })
+  )
+  const urls: Array<string> = []
+  const pagingClient = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) => {
+      urls.push(request.url)
+      if (request.url.endsWith("/users/me")) return Effect.succeed(jsonResponse(request, meBody))
+      if (!request.url.includes("pagination_token=")) return Effect.succeed(jsonResponse(request, page1Body))
+      return Effect.succeed(jsonResponse(request, page2Body))
+    }),
+  )
+  const failingClient = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.fail(
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({
+            request,
+            description: `auth failed for ${secret}`,
+          }),
+        }),
+      )
+    ),
+  )
+  const config = ConfigProvider.layer(ConfigProvider.fromUnknown({ X_ACCESS_TOKEN: secret }))
+
+  provide Layer.mergeAll(pagingClient, config) {
+    const pulled = try pullOwnPosts(3)
+    try Effect.try(() => {
+      assert.strictEqual(pulled.handle, "fucory")
+      assert.deepStrictEqual(pulled.posts.map((post) => post.id), ["1", "2", "3"])
+      assert.ok(urls.some((url) => url.includes("pagination_token=page-2")))
+    })
+  }
+  provide Layer.mergeAll(failingClient, config) {
+    const failed = try exit(pullOwnPosts(10))
+    try Effect.try(() => {
+      assert.ok(Exit.isFailure(failed))
+      if (Exit.isFailure(failed)) {
+        const error = Cause.squash(failed.cause)
+        assert.ok(error instanceof PostError)
+        assert.ok(!error.message.includes(secret))
+        assert.ok(error.message.includes("[REDACTED]"))
+      }
+    })
+  }
+  provide Layer.mergeAll(pagingClient, ConfigProvider.layer(ConfigProvider.fromUnknown({ X_ACCESS_TOKEN: "   " }))) {
+    const empty = try exit(pullOwnPosts(10))
+    try Effect.try(() => {
+      assert.ok(Exit.isFailure(empty))
+      if (Exit.isFailure(empty)) {
+        const error = Cause.squash(empty.cause)
+        assert.ok(error instanceof PostError)
+        assert.ok(error.message.includes("empty"))
+      }
+    })
+  }
+})

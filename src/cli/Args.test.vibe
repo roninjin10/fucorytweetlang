@@ -38,3 +38,14 @@ it.effect("does not swallow positionals after known boolean flags", effect () =>
     assert.deepStrictEqual(explicit.positionals, ["first post"])
   })
 })
+
+it.effect("rejects blank or non-numeric values in flagNumber and parses subcommand --help", effect () => {
+  const parsed = parseArgs(["deck", "--port=", "--every", "   ", "--variants=abc", "--help"], new Set(["help"]))
+  try Effect.try(() => {
+    assert.strictEqual(parsed.command, "deck")
+    assert.strictEqual(flagNumber(parsed, "port"), undefined)
+    assert.strictEqual(flagNumber(parsed, "every"), undefined)
+    assert.strictEqual(flagNumber(parsed, "variants"), undefined)
+    assert.strictEqual(flagBoolean(parsed, "help"), true)
+  })
+})

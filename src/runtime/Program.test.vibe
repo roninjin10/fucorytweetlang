@@ -1,0 +1,79 @@
+import { assert, it } from "@effect/vitest"
+import { scripted } from "./Grok.vibe"
+import type { Scheduled, Scorecard, TweetSpec } from "./Model.vibe"
+import { DEFAULT_RUBRIC, DEFAULT_VOICE } from "./Model.vibe"
+import { runProgram, scheduledOf, specsOf } from "./Program.vibe"
+import { memoryStore, ScheduleStore } from "./Store.vibe"
+
+const spec = (name: string): TweetSpec => ({
+  name,
+  thought: { name, text: "a concrete compiler speedup of 40% from deleting one cache" },
+  voice: DEFAULT_VOICE,
+  format: "single",
+  max: 280,
+  variants: 2,
+  rubric: DEFAULT_RUBRIC,
+  model: "grok-4.7",
+  search: [],
+  stages: ["draft", "lint", "judge", "gate"],
+})
+
+const card = (overall: number): Scorecard => ({
+  scores: [
+    { dimension: "specificity", score: 4, note: "" },
+    { dimension: "hook", score: 4, note: "" },
+    { dimension: "insight", score: 4, note: "" },
+    { dimension: "voice", score: 4, note: "" },
+    { dimension: "clarity", score: 4, note: "" },
+    { dimension: "slop", score: 1, note: "" },
+    { dimension: "overall", score: overall, note: "" },
+  ],
+  verdict: overall >= 4 ? "publish" : "revise",
+  strongestLine: "40% faster",
+  fix: "",
+})
+
+const cleanDraft = {
+  candidates: [{ angle: "plain", posts: ["spent 3 weeks making builds 40% faster by deleting one stale cache."] }],
+}
+
+it.effect("filters specs with --only and only schedules passing tweets", effect () => {
+  const PassSpec = spec("PassSpec")
+  const FailSpec = spec("FailSpec")
+  const PassSlot: Scheduled = { name: "PassSlot", spec: PassSpec, at: "2026-12-02 09:00 America/Los_Angeles" }
+  const FailSlot: Scheduled = { name: "FailSlot", spec: FailSpec, at: "2026-12-03 09:00 America/Los_Angeles" }
+  const moduleExports: Record<string, unknown> = {
+    PassSpec,
+    FailSpec,
+    PassSlot,
+    FailSlot,
+    unrelated: 42,
+  }
+
+  const grok = scripted([cleanDraft, card(4), cleanDraft, card(2)])
+  provide Layer.mergeAll(grok.layer, memoryStore) {
+    const allReport = try runProgram(moduleExports, { schedule: true })
+    const stored = try (try ScheduleStore).all()
+    try Effect.try(() => {
+      assert.strictEqual(specsOf(moduleExports).length, 2)
+      assert.strictEqual(scheduledOf(moduleExports).length, 2)
+      assert.strictEqual(allReport.results.length, 2)
+      assert.strictEqual(allReport.scheduled.length, 1)
+      assert.strictEqual(stored.length, 1)
+      assert.strictEqual(stored[0]?.spec, "PassSpec")
+      assert.strictEqual(stored[0]?.at, "2026-12-02T17:00:00.000Z")
+    })
+  }
+
+  const grokOnly = scripted([cleanDraft, card(4)])
+  provide Layer.mergeAll(grokOnly.layer, memoryStore) {
+    const onlyReport = try runProgram(moduleExports, { only: "PassSpec", schedule: false })
+    const stored = try (try ScheduleStore).all()
+    try Effect.try(() => {
+      assert.strictEqual(onlyReport.results.length, 1)
+      assert.strictEqual(onlyReport.results[0]?.spec, "PassSpec")
+      assert.strictEqual(onlyReport.scheduled.length, 0)
+      assert.strictEqual(stored.length, 0)
+    })
+  }
+})

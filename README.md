@@ -80,9 +80,9 @@ For posting: `X_ACCESS_TOKEN` (an OAuth 2.0 user token with `tweet.read tweet.wr
 
 **Your posts as data.** `tweets import` reads `data/tweets.js` from your X archive (or the zip, or the unzipped folder); `tweets pull` reads your timeline through the X API. The corpus is scored by engagement, filtered to posts worth imitating (original, no link, clean under the linter), and feeds the voice: `voice derive` has Grok write `about`, `sounds like` and `never` from your best posts, which also become the examples the drafter imitates and the judge scores against.
 
-**The deck.** `fucorytweetlang deck` serves a dashboard at `localhost:4040`: TweetDeck columns for thoughts, drafts with scorecards and lint, the schedule, and your own posts by engagement, plus an agent panel where the voice, the settings (model, variants, format, search, rubric gates) and the three system prompt templates are editable. Change a prompt, hit regenerate, compare. Import the archive by picking the file in the browser. Nothing posts unless the deck was started with `--live`.
+**The deck.** `fucorytweetlang deck` serves a dashboard at `127.0.0.1:4040` (`--host` and `--port` to override; mutating routes reject cross-origin requests): TweetDeck columns for thoughts, drafts with scorecards and lint, the schedule, and your own posts by engagement, plus an agent panel where the voice, the settings (model, variants, format, search, rubric gates) and the three system prompt templates are editable. Change a prompt, hit regenerate, compare. Import the archive by picking the file in the browser. Nothing posts unless the deck was started with `--live`.
 
-**Scheduling.** X has no scheduling API, so fucorytweetlang keeps the queue in `.fucory/schedule.json`. `schedule add`, `schedule list`, `schedule cancel`, `publish-due` and `daemon` run it. Threads are chains of self-replies.
+**Scheduling.** X has no scheduling API, so fucorytweetlang keeps the queue in `.fucory/schedule.json` (override with `--store <path>` or `FUCORY_STORE`). `schedule add`, `schedule list`, `schedule cancel`, `publish-due` and `daemon` run it. Threads are chains of self-replies.
 
 **Smithers flows.** `ComposeFlow`, `ScheduleFlow` and `PublishDueFlow` in [src/flows/Flows.ts](src/flows/Flows.ts) wrap the runtime as journaled actions on a Smithers engine, so a run is resumable and every step is cached by payload. Import them from `fucorytweetlang/flows`.
 
@@ -90,19 +90,20 @@ For posting: `X_ACCESS_TOKEN` (an OAuth 2.0 user token with `tweet.read tweet.wr
 
 ```
 fucorytweetlang compile <file.tweet> [--out <file.vibe>] [--runtime <module>]
-fucorytweetlang run <file.tweet> [--only Name] [--schedule] [--json] [--live]
-fucorytweetlang draft "<thought>" [--voice v.json] [--variants 6] [--max 280] [--thread 4] [--long] [--search x,web] [--context "..."] [--json]
+fucorytweetlang run <file.tweet> [--only Name] [--schedule] [--json] [--runtime <module>] [--live]
+fucorytweetlang draft "<thought>" [--voice v.json] [--variants 6] [--max 280] [--thread 4] [--long] [--model grok-4.7] [--search x,web] [--context "..."] [--json]
 fucorytweetlang lint "<text>" [--max 280] [--allow-links]
-fucorytweetlang schedule add --at "<when>" "<post>" ["<post 2>" ...]
+fucorytweetlang schedule add --at "<when>" [--name <name>] [--force] "<post>" ["<post 2>" ...]
 fucorytweetlang schedule list | cancel <id>
 fucorytweetlang publish-due [--live]
 fucorytweetlang daemon [--every 60] [--live]
-fucorytweetlang post "<post>" ["<post 2>" ...] [--live]
+fucorytweetlang post "<post>" ["<post 2>" ...] [--force] [--live]
 fucorytweetlang tweets import <data/tweets.js | archive.zip | folder> [--handle you]
 fucorytweetlang tweets pull [--limit 1000]
 fucorytweetlang tweets stats
 fucorytweetlang voice derive [--name Will] [--examples 12] [--out voice.json]
-fucorytweetlang deck [--port 4040] [--live]
+fucorytweetlang voice show
+fucorytweetlang deck [--port 4040] [--host 127.0.0.1] [--live]
 fucorytweetlang prompt
 ```
 

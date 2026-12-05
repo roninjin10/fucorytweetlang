@@ -19,7 +19,11 @@ export schema PromptSet {
 
 // Fills `{{name}}` placeholders; unknown placeholders are left in place.
 export function render(template: string, variables: Readonly<Record<string, string>>): string {
-  return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (match: string, key: string) => variables[key] ?? match)
+  return template.replace(
+    /\{\{\s*(\w+)\s*\}\}/g,
+    (match: string, key: string) =>
+      Object.prototype.hasOwnProperty.call(variables, key) ? (variables[key] ?? match) : match,
+  )
 }
 
 function bullet(items: ReadonlyArray<string>): string {

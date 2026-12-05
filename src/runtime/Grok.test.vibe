@@ -1,0 +1,127 @@
+import { assert, it } from "@effect/vitest"
+import { citationsOf, Grok, GrokError, GrokLive, outputText, requestBody } from "./Grok.vibe"
+
+function jsonResponse(request: HttpClientRequest.HttpClientRequest, text: string, status: number = 200) {
+  return HttpClientResponse.fromWeb(
+    request,
+    HttpServerResponse.toWeb(HttpServerResponse.text(text, { status, contentType: "application/json" })),
+  )
+}
+
+it.effect("builds structured request bodies with optional search tools and effort", effect () => {
+  const plain = requestBody({
+    model: "grok-4.7",
+    system: "sys",
+    user: "usr",
+    schemaName: "drafts",
+    schema: { type: "object" },
+    search: [],
+  })
+  const searched = requestBody({
+    model: "grok-4.3",
+    system: "sys",
+    user: "usr",
+    schemaName: "drafts",
+    schema: { type: "object" },
+    search: ["x", "web"],
+    effort: "low",
+  })
+  try Effect.try(() => {
+    assert.strictEqual(plain["model"], "grok-4.7")
+    assert.strictEqual(plain["store"], false)
+    assert.strictEqual("tools" in plain, false)
+    assert.strictEqual("reasoning" in plain, false)
+    assert.deepStrictEqual(searched["tools"], [{ type: "x_search" }, { type: "web_search" }])
+    assert.strictEqual(searched["max_turns"], 4)
+    assert.deepStrictEqual(searched["reasoning"], { effort: "low" })
+  })
+})
+
+it.effect("extracts output_text and string citations from response bodies", effect () => {
+  const body = {
+    output: [
+      { type: "reasoning", content: [] },
+      { type: "message", content: [{ type: "output_text", text: "{\"ok\":true}" }] },
+    ],
+    citations: ["https://x.com/a/status/1", 42, "https://vibelang.sh"],
+  }
+  try Effect.try(() => {
+    assert.strictEqual(outputText(body), "{\"ok\":true}")
+    assert.strictEqual(outputText({ output: [] }), undefined)
+    assert.deepStrictEqual(citationsOf(body), ["https://x.com/a/status/1", "https://vibelang.sh"])
+    assert.deepStrictEqual(citationsOf(null), [])
+  })
+})
+
+it.effect("GrokLive parses structured output and redacts XAI_API_KEY on failure", effect () => {
+  const secret = "xai-super-secret-token-9999"
+  const okBody = try Effect.try(() =>
+    JSON.stringify({
+      output: [{ type: "message", content: [{ type: "output_text", text: "{\"answer\":42}" }] }],
+      citations: ["https://vibelang.sh"],
+    })
+  )
+  const okClient = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) => Effect.succeed(jsonResponse(request, okBody))),
+  )
+  const failingClient = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.fail(
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({
+            request,
+            description: `upstream rejected bearer ${secret}`,
+          }),
+        }),
+      )
+    ),
+  )
+  const config = ConfigProvider.layer(
+    ConfigProvider.fromUnknown({ XAI_API_KEY: secret, XAI_BASE_URL: "https://mock.x.ai/v1/" }),
+  )
+  const emptyConfig = ConfigProvider.layer(ConfigProvider.fromUnknown({ XAI_API_KEY: "   " }))
+  const request = {
+    model: "grok-4.7",
+    system: "sys",
+    user: "usr",
+    schemaName: "test",
+    schema: { type: "object" },
+    search: [] as ReadonlyArray<"x" | "web">,
+  }
+  const okLayer = Layer.mergeAll(Layer.provide(GrokLive, okClient), config)
+  const failLayer = Layer.mergeAll(Layer.provide(GrokLive, failingClient), config)
+  const emptyLayer = Layer.mergeAll(Layer.provide(GrokLive, okClient), emptyConfig)
+
+  provide okLayer {
+    const reply = try (try Grok).complete(request)
+    try Effect.try(() => {
+      assert.deepStrictEqual(reply.json, { answer: 42 })
+      assert.deepStrictEqual(reply.citations, ["https://vibelang.sh"])
+    })
+  }
+  provide failLayer {
+    const failed = try exit((try Grok).complete(request))
+    try Effect.try(() => {
+      assert.ok(Exit.isFailure(failed))
+      if (Exit.isFailure(failed)) {
+        const error = Cause.squash(failed.cause)
+        assert.ok(error instanceof GrokError)
+        assert.ok(!error.message.includes(secret))
+        assert.ok(error.message.includes("[REDACTED]"))
+      }
+    })
+  }
+  provide emptyLayer {
+    const empty = try exit((try Grok).complete(request))
+    try Effect.try(() => {
+      assert.ok(Exit.isFailure(empty))
+      if (Exit.isFailure(empty)) {
+        const error = Cause.squash(empty.cause)
+        assert.ok(error instanceof GrokError)
+        assert.ok(error.message.includes("empty"))
+      }
+    })
+  }
+})

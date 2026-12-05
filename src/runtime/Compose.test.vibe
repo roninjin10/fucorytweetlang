@@ -50,22 +50,24 @@ it.effect("drafts, lints, judges, humanizes and gates", effect () => {
     { angle: "plain", posts: ["a friend joked that a DSL wrote my tweet. so we built one. 412 lines of vibelang."] },
     card(5), // judge the rewrite
   ])
-  const result = try Effect.provide(compose(spec), grok.layer)
-  try Effect.try(() => {
-    assert.strictEqual(result.passed, true)
-    assert.strictEqual(
-      result.best?.draft.posts[0],
-      "a friend joked that a DSL wrote my tweet. so we built one. 412 lines of vibelang.",
-    )
-    assert.strictEqual(result.candidates.length, 4)
-    assert.strictEqual(grok.requests.length, 5)
-    assert.strictEqual(grok.requests[0]?.schemaName, "drafts")
-    assert.strictEqual(grok.requests[1]?.schemaName, "scorecard")
-    assert.strictEqual(grok.requests[3]?.schemaName, "rewrite")
-    assert.ok(grok.requests[0]?.system.includes(DEFAULT_VOICE.about))
-    // the slop candidate never reached the judge
-    assert.ok(grok.requests.every((request) => !request.user.includes("Here's the thing")))
-  })
+  provide grok.layer {
+    const result = try compose(spec)
+    try Effect.try(() => {
+      assert.strictEqual(result.passed, true)
+      assert.strictEqual(
+        result.best?.draft.posts[0],
+        "a friend joked that a DSL wrote my tweet. so we built one. 412 lines of vibelang.",
+      )
+      assert.strictEqual(result.candidates.length, 4)
+      assert.strictEqual(grok.requests.length, 5)
+      assert.strictEqual(grok.requests[0]?.schemaName, "drafts")
+      assert.strictEqual(grok.requests[1]?.schemaName, "scorecard")
+      assert.strictEqual(grok.requests[3]?.schemaName, "rewrite")
+      assert.ok(grok.requests[0]?.system.includes(DEFAULT_VOICE.about))
+      // the slop candidate never reached the judge
+      assert.ok(grok.requests.every((request) => !request.user.includes("Here's the thing")))
+    })
+  }
 })
 
 it.effect("keeps the original when the rewrite scores lower", effect () => {
@@ -76,11 +78,13 @@ it.effect("keeps the original when the rewrite scores lower", effect () => {
     { angle: "plain", posts: ["a worse rewrite with a game-changer in it."] },
     card(2),
   ])
-  const result = try Effect.provide(compose(spec), grok.layer)
-  try Effect.try(() => {
-    assert.strictEqual(result.best?.draft.posts[0], drafts.candidates[1]?.posts[0])
-    assert.strictEqual(result.passed, true)
-  })
+  provide grok.layer {
+    const result = try compose(spec)
+    try Effect.try(() => {
+      assert.strictEqual(result.best?.draft.posts[0], drafts.candidates[1]?.posts[0])
+      assert.strictEqual(result.passed, true)
+    })
+  }
 })
 
 it.effect("keeps the original when the rewrite regresses slop or fails the gate", effect () => {
@@ -91,11 +95,13 @@ it.effect("keeps the original when the rewrite regresses slop or fails the gate"
     { angle: "plain", posts: ["a rewrite that keeps overall 4 but adds slop."] },
     card(4, 3),
   ])
-  const result = try Effect.provide(compose(spec), grok.layer)
-  try Effect.try(() => {
-    assert.strictEqual(result.best?.draft.posts[0], drafts.candidates[1]?.posts[0])
-    assert.strictEqual(result.passed, true)
-  })
+  provide grok.layer {
+    const result = try compose(spec)
+    try Effect.try(() => {
+      assert.strictEqual(result.best?.draft.posts[0], drafts.candidates[1]?.posts[0])
+      assert.strictEqual(result.passed, true)
+    })
+  }
 })
 
 it.effect("fails the gate when the rubric is not met", effect () => {
@@ -106,12 +112,14 @@ it.effect("fails the gate when the rubric is not met", effect () => {
     { angle: "plain", posts: ["a friend joked that a DSL wrote my tweet. so we built one."] },
     card(3, 2, "add a number"),
   ])
-  const result = try Effect.provide(compose(spec), grok.layer)
-  try Effect.try(() => {
-    assert.strictEqual(result.passed, false)
-    assert.ok(result.failures.some((failure) => failure.dimension === "overall"))
-    assert.ok(result.failures.some((failure) => failure.dimension === "slop"))
-  })
+  provide grok.layer {
+    const result = try compose(spec)
+    try Effect.try(() => {
+      assert.strictEqual(result.passed, false)
+      assert.ok(result.failures.some((failure) => failure.dimension === "overall"))
+      assert.ok(result.failures.some((failure) => failure.dimension === "slop"))
+    })
+  }
 })
 
 it.effect("asks again with linter feedback when every draft is slop", effect () => {
@@ -128,33 +136,43 @@ it.effect("asks again with linter feedback when every draft is slop", effect () 
     { angle: "c", posts: ["the second round is clean. 3 words shorter."] },
     card(4),
   ])
-  const result = try Effect.provide(compose(spec), grok.layer)
-  try Effect.try(() => {
-    assert.strictEqual(result.passed, true)
-    assert.ok(grok.requests[1]?.user.includes("Do not repeat them"))
-    assert.ok(grok.requests[1]?.user.includes("Hashtags"))
-    assert.strictEqual(result.candidates.length, 4)
-  })
+  provide grok.layer {
+    const result = try compose(spec)
+    try Effect.try(() => {
+      assert.strictEqual(result.passed, true)
+      assert.ok(grok.requests[1]?.user.includes("Do not repeat them"))
+      assert.ok(grok.requests[1]?.user.includes("Hashtags"))
+      assert.strictEqual(result.candidates.length, 4)
+    })
+  }
 })
 
 it.effect("runs only the stages a spec asks for", effect () => {
   const grok = scripted([drafts])
-  const result = try Effect.provide(compose({ ...spec, stages: ["draft", "lint"] }), grok.layer)
-  try Effect.try(() => {
-    assert.strictEqual(grok.requests.length, 1)
-    assert.strictEqual(result.best?.scorecard, undefined)
-    assert.strictEqual(result.passed, true)
-    assert.strictEqual(result.failures.length, 0)
-  })
+  provide grok.layer {
+    const result = try compose({ ...spec, stages: ["draft", "lint"] })
+    try Effect.try(() => {
+      assert.strictEqual(grok.requests.length, 1)
+      assert.strictEqual(result.best?.scorecard, undefined)
+      assert.strictEqual(result.passed, true)
+      assert.strictEqual(result.failures.length, 0)
+    })
+  }
 })
 
 it.effect("reports a malformed model reply as a ComposeError", effect () => {
   const grok = scripted([{ nonsense: true }])
-  const failure = Effect.provide(compose(spec), grok.layer) catch (error) => error
-  try Effect.try(() => {
-    assert.ok(failure instanceof ComposeError)
-    if (failure instanceof ComposeError) assert.strictEqual(failure.stage, "draft")
-  })
+  provide grok.layer {
+    const outcome = try exit(compose(spec))
+    try Effect.try(() => {
+      assert.ok(Exit.isFailure(outcome))
+      if (Exit.isFailure(outcome)) {
+        const failure = Cause.squash(outcome.cause)
+        assert.ok(failure instanceof ComposeError)
+        if (failure instanceof ComposeError) assert.strictEqual(failure.stage, "draft")
+      }
+    })
+  }
 })
 
 it.effect("ranks by lint errors, then overall, then slop", effect () => {

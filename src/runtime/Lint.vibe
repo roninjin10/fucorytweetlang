@@ -477,7 +477,8 @@ const rules: ReadonlyArray<Rule> = [
     check: (text, _posts, options) => {
       const voice = options.voice
       if (voice === undefined) return []
-      return findPhrases(text, voice.never.map((item) => item.toLowerCase())).map((phrase) => ({
+      const banned = voice.never.map((item) => item.trim().toLowerCase()).filter((item) => item !== "")
+      return findPhrases(text, banned).map((phrase) => ({
         message: `${voice.name} never says "${phrase}".`,
         excerpt: phrase,
       }))

@@ -1,5 +1,12 @@
 import { assert, it } from "@effect/vitest"
-import { createdId, Poster, postUrl, recording } from "./X.vibe"
+import { createdId, Poster, PostError, postUrl, recording, XLive } from "./X.vibe"
+
+function jsonResponse(request: HttpClientRequest.HttpClientRequest, text: string, status: number = 200) {
+  return HttpClientResponse.fromWeb(
+    request,
+    HttpServerResponse.toWeb(HttpServerResponse.text(text, { status, contentType: "application/json" })),
+  )
+}
 
 it.effect("posts a thread as a chain through the recording layer", effect () => {
   const poster = recording()
@@ -18,4 +25,81 @@ it.effect("reads the created id and builds urls", effect () => {
     assert.strictEqual(createdId({ errors: [] }), undefined)
     assert.strictEqual(postUrl("@fucory", "123"), "https://x.com/fucory/status/123")
   })
+})
+
+it.effect("XLive chains self-replies and redacts X_ACCESS_TOKEN on failure", effect () => {
+  const secret = "x-live-token-secret-7777"
+  const bodies: Array<Record<string, unknown>> = []
+  let seq = 0
+  const okClient = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      effect {
+        seq += 1
+        const body = request.body
+        if (body._tag === "Uint8Array") {
+          const decoded = Effect.try(() => JSON.parse(new TextDecoder().decode(body.body)) as Record<string, unknown>)
+            catch () => ({} as Record<string, unknown>)
+          bodies.push(decoded)
+        }
+        return jsonResponse(request, `{"data":{"id":"tw-${seq}"}}`, 201)
+      }
+    ),
+  )
+  const failingClient = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.fail(
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({
+            request,
+            description: `rejected bearer ${secret}`,
+          }),
+        }),
+      )
+    ),
+  )
+  const config = ConfigProvider.layer(ConfigProvider.fromUnknown({ X_ACCESS_TOKEN: secret, X_HANDLE: "@fucory" }))
+  const emptyConfig = ConfigProvider.layer(ConfigProvider.fromUnknown({ X_ACCESS_TOKEN: " " }))
+  const okLayer = Layer.mergeAll(Layer.provide(XLive, okClient), config)
+  const failLayer = Layer.mergeAll(Layer.provide(XLive, failingClient), config)
+  const emptyLayer = Layer.mergeAll(Layer.provide(XLive, okClient), emptyConfig)
+
+  provide okLayer {
+    const posted = try (try Poster).post(["first tweet", "second tweet"])
+    try Effect.try(() => {
+      assert.deepStrictEqual(posted.ids, ["tw-1", "tw-2"])
+      assert.deepStrictEqual(posted.urls, [
+        "https://x.com/fucory/status/tw-1",
+        "https://x.com/fucory/status/tw-2",
+      ])
+      assert.deepStrictEqual(bodies, [
+        { text: "first tweet" },
+        { text: "second tweet", reply: { in_reply_to_tweet_id: "tw-1" } },
+      ])
+    })
+  }
+  provide failLayer {
+    const failed = try exit((try Poster).post(["boom"]))
+    try Effect.try(() => {
+      assert.ok(Exit.isFailure(failed))
+      if (Exit.isFailure(failed)) {
+        const error = Cause.squash(failed.cause)
+        assert.ok(error instanceof PostError)
+        assert.ok(!error.message.includes(secret))
+        assert.ok(error.message.includes("[REDACTED]"))
+      }
+    })
+  }
+  provide emptyLayer {
+    const empty = try exit((try Poster).post(["boom"]))
+    try Effect.try(() => {
+      assert.ok(Exit.isFailure(empty))
+      if (Exit.isFailure(empty)) {
+        const error = Cause.squash(empty.cause)
+        assert.ok(error instanceof PostError)
+        assert.ok(error.message.includes("empty"))
+      }
+    })
+  }
 })

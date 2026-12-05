@@ -32,7 +32,7 @@ const drafts = {
 }
 
 const ARCHIVE =
-  `window.YTD.tweets.part0 = [{"tweet":{"id_str":"1","full_text":"every DSL is a confession about what the team couldn't agree on in plain code.","created_at":"Sun Oct 14 20:19:24 +0000 2018","favorite_count":"300","retweet_count":"40"}}]`
+  `window.YTD.tweets.part0 = [{"tweet":{"id_str":"1","full_text":"every DSL is a confession about what the team couldn't agree on in plain code.","created_at":"Sun Oct 14 20:19:24 +0000 2018","favorite_count":"300","retweet_count":"40","reply_count":"0"}},{"tweet":{"id_str":"2","full_text":"measured 40% faster after deleting one stale cache in the build pipeline.","created_at":"Mon Oct 15 20:19:24 +0000 2018","favorite_count":"290","retweet_count":"40","reply_count":"20"}}]`
 
 effect function call<R>(
   handler: HttpServerResponse.HttpServerResponse!unknown!R,
@@ -50,15 +50,13 @@ effect function call<R>(
     : HttpClientRequest.make("DELETE")(`http://deck${path}`)
   const withHeaders = headers === undefined ? bare : HttpClientRequest.setHeaders(bare, headers)
   const request = body === undefined ? withHeaders : try HttpClientRequest.bodyJson(withHeaders, body)
-  const response = try provideService(
-    handler,
-    HttpServerRequest.HttpServerRequest,
-    HttpServerRequest.fromClientRequest(request),
-  )
-  const web = HttpServerResponse.toWeb(response)
-  const text = try tryPromise(() => web.text())
-  const json = Effect.try(() => JSON.parse(text) as Record<string, unknown>) catch () => ({} as Record<string, unknown>)
-  return { status: response.status, json }
+  provide HttpServerRequest.HttpServerRequest = HttpServerRequest.fromClientRequest(request) {
+    const response = try handler
+    const web = HttpServerResponse.toWeb(response)
+    const text = try tryPromise(() => web.text())
+    const json = Effect.try(() => JSON.parse(text) as Record<string, unknown>) catch () => ({} as Record<string, unknown>)
+    return { status: response.status, json }
+  }
 }
 
 it.live("drives the whole deck through its API", () =>
@@ -87,11 +85,16 @@ it.live("drives the whole deck through its API", () =>
           at: "2026-12-02 09:00 America/Los_Angeles",
         })
         const state = try call(handler, "GET", "/api/state")
-        const imported = try call(handler, "POST", "/api/corpus/import", { text: ARCHIVE, handle: "fucory" })
+        const imported = try call(handler, "POST", "/api/corpus/import", { text: ARCHIVE, handle: "@fucory" })
+        const corpusPage = try call(handler, "GET", "/api/corpus")
         const derived = try call(handler, "POST", "/api/voice/derive")
         const bad = try call(handler, "POST", "/api/compose", { thoughtId: "missing" })
         const lintBad = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: ["Let that sink in #ai"] })
         const emptyEdit = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: [] })
+        const scheduledId = String(scheduled.json["id"])
+        const cancelled = try call(handler, "POST", `/api/schedule/${scheduledId}/cancel`)
+        const postedBad = try call(handler, "POST", `/api/drafts/${draftId}/post`)
+        const discarded = try call(handler, "POST", `/api/drafts/${draftId}/discard`)
         const crossOrigin = try call(
           handler,
           "POST",
@@ -99,6 +102,14 @@ it.live("drives the whole deck through its API", () =>
           undefined,
           { origin: "https://evil.example" },
         )
+        const nullOrigin = try call(
+          handler,
+          "DELETE",
+          `/api/thoughts/${thoughtId}`,
+          undefined,
+          { origin: "null" },
+        )
+        const deletedThought = try call(handler, "DELETE", `/api/thoughts/${thoughtId}`)
         const localOrigin = try call(
           handler,
           "POST",
@@ -124,16 +135,29 @@ it.live("drives the whole deck through its API", () =>
           const workspace = state.json["workspace"] as { drafts: ReadonlyArray<{ status: string }> }
           assert.strictEqual(workspace.drafts[0]?.status, "scheduled")
           assert.strictEqual(imported.status, 200)
-          assert.strictEqual((imported.json["stats"] as { total: number }).total, 1)
+          assert.strictEqual(imported.json["handle"], "fucory")
+          assert.strictEqual((imported.json["stats"] as { total: number }).total, 2)
+          // Post 2 has 290 + 3*40 + 2*20 = 450 engagement vs Post 1's 300 + 3*40 = 420.
+          const corpusPosts = corpusPage.json["posts"] as ReadonlyArray<{ id: string }>
+          assert.deepStrictEqual(corpusPosts.map((post) => post.id), ["2", "1"])
           assert.strictEqual(derived.status, 200)
           assert.strictEqual(derived.json["about"], "builds compilers")
           assert.deepStrictEqual(derived.json["examples"], [
+            "measured 40% faster after deleting one stale cache in the build pipeline.",
             "every DSL is a confession about what the team couldn't agree on in plain code.",
           ])
           assert.strictEqual(bad.status, 404)
           assert.strictEqual(lintBad.status, 200)
           assert.strictEqual(emptyEdit.status, 400)
+          assert.strictEqual(cancelled.status, 200)
+          assert.strictEqual(cancelled.json["status"], "cancelled")
+          // lintBad failed the linter, so posting it must be refused with 409.
+          assert.strictEqual(postedBad.status, 409)
+          assert.strictEqual(discarded.status, 200)
+          assert.strictEqual(discarded.json["status"], "discarded")
           assert.strictEqual(crossOrigin.status, 403)
+          assert.strictEqual(nullOrigin.status, 403)
+          assert.strictEqual(deletedThought.status, 200)
           assert.strictEqual(localOrigin.status, 200)
           const edited = lintBad.json["result"] as { passed: boolean }
           assert.strictEqual(edited.passed, false)

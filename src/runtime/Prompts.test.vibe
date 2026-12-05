@@ -1,0 +1,11 @@
+import { assert, it } from "@effect/vitest"
+import { render } from "./Prompts.vibe"
+
+it.effect("renders placeholders without leaking prototype properties", effect () => {
+  const out = render("Hello {{ voice }}, keep {{unknown}}, safe {{constructor}} {{toString}}", {
+    voice: "Will",
+  })
+  try Effect.try(() => {
+    assert.strictEqual(out, "Hello Will, keep {{unknown}}, safe {{constructor}} {{toString}}")
+  })
+})

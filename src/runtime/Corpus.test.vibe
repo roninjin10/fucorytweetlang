@@ -112,11 +112,13 @@ it.effect("reads API items", effect () => {
 })
 
 it.effect("rejects files that are not archives", effect () => {
-  const failure = parseArchive("not an archive") catch (error) => error
-  const broken = parseArchive("window.YTD.tweets.part0 = [ { broken") catch (error) => error
+  const failure = try exit(parseArchive("not an archive"))
+  const broken = try exit(parseArchive("window.YTD.tweets.part0 = [ { broken"))
   try Effect.try(() => {
-    assert.ok(failure instanceof ArchiveError)
-    assert.ok(broken instanceof ArchiveError)
+    assert.ok(Exit.isFailure(failure))
+    if (Exit.isFailure(failure)) assert.ok(Cause.squash(failure.cause) instanceof ArchiveError)
+    assert.ok(Exit.isFailure(broken))
+    if (Exit.isFailure(broken)) assert.ok(Cause.squash(broken.cause) instanceof ArchiveError)
   })
 })
 

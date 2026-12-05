@@ -26,11 +26,13 @@ it.effect("parses wall-clock time in a zone", effect () => {
 })
 
 it.effect("rejects bad instants with a reason", effect () => {
-  const zone = parseInstant("2026-12-02 09:00 Mars/Olympus") catch (error) => error
-  const shape = parseInstant("tomorrow at 9") catch (error) => error
+  const zone = try exit(parseInstant("2026-12-02 09:00 Mars/Olympus"))
+  const shape = try exit(parseInstant("tomorrow at 9"))
   try Effect.try(() => {
-    assert.ok(zone instanceof BadInstant)
-    assert.ok(shape instanceof BadInstant)
+    assert.ok(Exit.isFailure(zone))
+    if (Exit.isFailure(zone)) assert.ok(Cause.squash(zone.cause) instanceof BadInstant)
+    assert.ok(Exit.isFailure(shape))
+    if (Exit.isFailure(shape)) assert.ok(Cause.squash(shape.cause) instanceof BadInstant)
   })
 })
 

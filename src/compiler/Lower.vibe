@@ -128,7 +128,7 @@ effect function tokenize(body: string, startLine: number) {
         const current = body[cursor] ?? ""
         if (current === "\\") {
           const escaped = body[cursor + 1] ?? ""
-          value += escaped === "n" ? "\n" : escaped === "t" ? "\t" : escaped
+          value += escaped === "n" ? "\n" : escaped === "t" ? "\t" : escaped === "r" ? "\r" : escaped
           cursor += 2
           continue
         }
@@ -353,13 +353,14 @@ effect function lowerTweet(
   format: "single" | "thread",
   thought: string,
   body: ReadonlyArray<Statement>,
+  used: Set<string>,
 ) {
   let voice: string | undefined
   let chosenFormat: string = format
   let max: number | undefined
   let variants = 6
-  let rubric = "DEFAULT_RUBRIC"
-  let model = "DEFAULT_MODEL"
+  let rubric: string | undefined
+  let model: string | undefined
   let search: ReadonlyArray<string> = []
   let posts: number | undefined
   let stages: ReadonlyArray<string> | undefined
@@ -420,6 +421,9 @@ effect function lowerTweet(
         })
     }
   }
+  if (voice === undefined) used.add("DEFAULT_VOICE")
+  if (rubric === undefined) used.add("DEFAULT_RUBRIC")
+  if (model === undefined) used.add("DEFAULT_MODEL")
   const limit = max ?? (chosenFormat === "long" ? 25000 : 280)
   const fields = [
     `name: ${quote(name)}`,
@@ -428,8 +432,8 @@ effect function lowerTweet(
     `format: ${quote(chosenFormat)}`,
     `max: ${limit}`,
     `variants: ${variants}`,
-    `rubric: ${rubric}`,
-    `model: ${model}`,
+    `rubric: ${rubric ?? "DEFAULT_RUBRIC"}`,
+    `model: ${model ?? "DEFAULT_MODEL"}`,
     `search: ${list(search)}`,
     ...(posts === undefined ? [] : [`posts: ${posts}`]),
     ...(stages === undefined ? [] : [`stages: ${list(stages)}`]),
@@ -626,13 +630,8 @@ export effect function lower(source: string, options: LowerOptions = {}) {
                 message: `${kind} ${name} needs \`from Thought\` or an inline "thought".`,
               })
             }
-            lowered = try lowerTweet(name, kind === "thread" ? "thread" : "single", thought, parsed)
+            lowered = try lowerTweet(name, kind === "thread" ? "thread" : "single", thought, parsed, used)
             used.add("TweetSpec")
-            if (!lowered.includes("rubric: DEFAULT_RUBRIC")) {
-              // custom rubric referenced by name
-            } else used.add("DEFAULT_RUBRIC")
-            if (lowered.includes("model: DEFAULT_MODEL")) used.add("DEFAULT_MODEL")
-            if (lowered.includes("voice: DEFAULT_VOICE")) used.add("DEFAULT_VOICE")
             break
           }
           default:

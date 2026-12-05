@@ -44,7 +44,7 @@ const USAGE = `fucorytweetlang: a VibeLang superset for composing, judging and s
   fucorytweetlang lint "<text>" [--max 280] [--allow-links]
       Run the anti-slop linter. Exit code 1 on errors.
 
-  fucorytweetlang schedule add --at "<when>" "<post>" ["<post 2>" ...]
+  fucorytweetlang schedule add --at "<when>" [--name <name>] [--force] "<post>" ["<post 2>" ...]
   fucorytweetlang schedule list
   fucorytweetlang schedule cancel <id>
       Keep the queue. <when> is "2026-12-02 09:00 America/Los_Angeles" or an ISO instant.
@@ -53,7 +53,7 @@ const USAGE = `fucorytweetlang: a VibeLang superset for composing, judging and s
   fucorytweetlang daemon [--every 60] [--live]
       Post what is due. Without --live nothing leaves the machine.
 
-  fucorytweetlang post "<post>" ["<post 2>" ...] [--live]
+  fucorytweetlang post "<post>" ["<post 2>" ...] [--force] [--live]
       Post now.
 
   fucorytweetlang tweets import <data/tweets.js | archive.zip | folder> [--handle you]
@@ -62,18 +62,19 @@ const USAGE = `fucorytweetlang: a VibeLang superset for composing, judging and s
       Your own posts as data: from the X archive, or from the API with X_ACCESS_TOKEN.
 
   fucorytweetlang voice derive [--name Will] [--examples 12] [--out voice.json]
+  fucorytweetlang voice show
       Build the voice from your corpus: Grok writes about / sounds like / never from
       your best posts, which also become the examples.
 
-  fucorytweetlang deck [--port 4040] [--live]
+  fucorytweetlang deck [--port 4040] [--host 127.0.0.1] [--live]
       Serve the dashboard: thoughts, drafts with scorecards, schedule, your posts,
       and the agent panel for voice, settings and prompts.
 
   fucorytweetlang prompt
       Print the prompt an agent reads to learn fucorytweetlang (SKILL.md).
 
-Environment: XAI_API_KEY for Grok. X_ACCESS_TOKEN (OAuth 2.0 user token with tweet.write) and X_HANDLE for --live.
-Store: ${DEFAULT_STORE_PATH} (override with --store <path>).`
+Environment: XAI_API_KEY (and optional XAI_BASE_URL) for Grok. X_ACCESS_TOKEN (OAuth 2.0 user token with tweet.write) and X_HANDLE for --live.
+Store: ${DEFAULT_STORE_PATH} (override with --store <path> or FUCORY_STORE).`
 
 const BUILD_TSCONFIG = `{
   "compilerOptions": {
@@ -100,6 +101,13 @@ function baseName(path: string): string {
   return safe === "" ? "program" : safe
 }
 
+effect function optionalNumber(parsed: Parsed, name: string) {
+  if (!parsed.flags.has(name)) return undefined
+  const value = flagNumber(parsed, name)
+  if (value === undefined) throw new UsageError({ message: `--${name} must be a number.` })
+  return value
+}
+
 effect function readVoice(path: string | undefined) {
   if (path === undefined) {
     const workspace = try (try WorkspaceStore).load()
@@ -119,11 +127,12 @@ effect function compileCommand(parsed: Parsed) {
   const input = parsed.positionals[0]
   if (input === undefined) throw new UsageError({ message: "compile needs a .tweet file." })
   const fs = try FileSystem.FileSystem
+  const path = try Path.Path
   const source = try fs.readFileString(input)
   const runtime = flagString(parsed, "runtime")
   const lowered = try lower(source, runtime === undefined ? {} : { runtime })
   const out = flagString(parsed, "out") ?? `.fucory/build/${baseName(input)}.vibe`
-  const directory = out.includes("/") ? out.slice(0, out.lastIndexOf("/")) : "."
+  const directory = path.dirname(out)
   try fs.makeDirectory(directory, { recursive: true })
   try fs.writeFileString(out, lowered.code)
   try Console.log(
@@ -192,17 +201,22 @@ effect function draftCommand(parsed: Parsed) {
   if (text === "") throw new UsageError({ message: "draft needs the shower thought as its argument." })
   const voice: Voice = try readVoice(flagString(parsed, "voice"))
   const workspace = try (try WorkspaceStore).load()
-  const threadPosts = flagNumber(parsed, "thread")
+  const threadPosts = try optionalNumber(parsed, "thread")
   if (threadPosts !== undefined && (!Number.isInteger(threadPosts) || threadPosts < 2)) {
     throw new UsageError({ message: "--thread must be an integer >= 2." })
   }
   const format: Format = threadPosts !== undefined ? "thread" : flagBoolean(parsed, "long") ? "long" : "single"
-  const search = flagList(parsed, "search").filter((source): source is SearchSource =>
-    source === "x" || source === "web"
-  )
-  const max = flagNumber(parsed, "max") ?? (format === "long" ? 25000 : 280)
+  const rawSearch = flagList(parsed, "search")
+  const search: Array<SearchSource> = []
+  for (const source of rawSearch) {
+    if (source !== "x" && source !== "web") {
+      throw new UsageError({ message: "--search takes x and/or web." })
+    }
+    search.push(source)
+  }
+  const max = (try optionalNumber(parsed, "max")) ?? (format === "long" ? 25000 : 280)
   if (!Number.isInteger(max) || max < 1) throw new UsageError({ message: "--max must be a positive integer." })
-  const variants = flagNumber(parsed, "variants") ?? 6
+  const variants = (try optionalNumber(parsed, "variants")) ?? 6
   if (!Number.isInteger(variants) || variants < 1) {
     throw new UsageError({ message: "--variants must be a positive integer." })
   }
@@ -231,8 +245,12 @@ effect function draftCommand(parsed: Parsed) {
 effect function lintCommand(parsed: Parsed) {
   const text = parsed.positionals.join("\n\n")
   if (text.trim() === "") throw new UsageError({ message: "lint needs the text as its argument." })
+  const max = try optionalNumber(parsed, "max")
+  if (max !== undefined && (!Number.isInteger(max) || max < 1)) {
+    throw new UsageError({ message: "--max must be a positive integer." })
+  }
   const report = lintText(text, {
-    ...(flagNumber(parsed, "max") === undefined ? {} : { max: flagNumber(parsed, "max") }),
+    ...(max === undefined ? {} : { max }),
     allowLinks: flagBoolean(parsed, "allow-links"),
   })
   try Console.log(formatReport(report))
@@ -364,7 +382,11 @@ effect function tweetsCommand(parsed: Parsed) {
       return 0
     }
     case "pull": {
-      const pulled = try pullOwnPosts(flagNumber(parsed, "limit") ?? 1000)
+      const limit = (try optionalNumber(parsed, "limit")) ?? 1000
+      if (!Number.isInteger(limit) || limit < 1) {
+        throw new UsageError({ message: "--limit must be a positive integer." })
+      }
+      const pulled = try pullOwnPosts(limit)
       const now = try Clock.currentTimeMillis
       try corpusStore.save({ handle: pulled.handle, source: "api", importedAt: toIso(now), posts: pulled.posts })
       const summary = stats(pulled.posts)
@@ -409,8 +431,12 @@ effect function voiceCommand(parsed: Parsed) {
         name,
         ...(corpus.handle === undefined ? {} : { handle: `@${corpus.handle}` }),
       }
+      const examples = try optionalNumber(parsed, "examples")
+      if (examples !== undefined && (!Number.isInteger(examples) || examples < 1)) {
+        throw new UsageError({ message: "--examples must be a positive integer." })
+      }
       const voice = try deriveVoice(base, corpus.posts, {
-        ...(flagNumber(parsed, "examples") === undefined ? {} : { examples: flagNumber(parsed, "examples") }),
+        ...(examples === undefined ? {} : { examples }),
         model: workspace.settings.model,
       })
       try updateWorkspace((current) => ({ ...current, voice }))
@@ -433,7 +459,7 @@ effect function voiceCommand(parsed: Parsed) {
 }
 
 effect function deckCommand(parsed: Parsed) {
-  const port = flagNumber(parsed, "port") ?? 4040
+  const port = (try optionalNumber(parsed, "port")) ?? 4040
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new UsageError({ message: "--port must be an integer between 0 and 65535." })
   }
@@ -451,7 +477,7 @@ effect function deckCommand(parsed: Parsed) {
 }
 
 effect function daemonCommand(parsed: Parsed) {
-  const every = flagNumber(parsed, "every") ?? 60
+  const every = (try optionalNumber(parsed, "every")) ?? 60
   if (!Number.isFinite(every) || every <= 0) {
     throw new UsageError({ message: "--every must be a positive number of seconds." })
   }
@@ -487,6 +513,10 @@ effect function promptCommand() {
 }
 
 effect function dispatch(parsed: Parsed) {
+  if (flagBoolean(parsed, "help")) {
+    try Console.log(USAGE)
+    return 0
+  }
   switch (parsed.command) {
     case "compile":
       try compileCommand(parsed)

@@ -121,19 +121,31 @@ it.effect("honours the runtime import option and export policy", effect () => {
 })
 
 it.effect("reports syntax errors with the source line", effect () => {
-  const failed = lower("voice V {\n  about \"x\"\n  colour \"blue\"\n}\n") catch (error) => error
-  const missing = lower("\n\ntweet T from X {\n  voice W\n") catch (error) => error
-  const badDimension = lower("rubric R {\n  vibes >= 4\n}\n") catch (error) => error
+  const failed = try exit(lower("voice V {\n  about \"x\"\n  colour \"blue\"\n}\n"))
+  const missing = try exit(lower("\n\ntweet T from X {\n  voice W\n"))
+  const badDimension = try exit(lower("rubric R {\n  vibes >= 4\n}\n"))
   try Effect.try(() => {
-    assert.ok(failed instanceof TweetSyntaxError)
-    if (failed instanceof TweetSyntaxError) {
-      assert.strictEqual(failed.line, 3)
-      assert.ok(failed.message.includes("colour"))
+    assert.ok(Exit.isFailure(failed))
+    if (Exit.isFailure(failed)) {
+      const error = Cause.squash(failed.cause)
+      assert.ok(error instanceof TweetSyntaxError)
+      if (error instanceof TweetSyntaxError) {
+        assert.strictEqual(error.line, 3)
+        assert.ok(error.message.includes("colour"))
+      }
     }
-    assert.ok(missing instanceof TweetSyntaxError)
-    if (missing instanceof TweetSyntaxError) assert.strictEqual(missing.line, 3)
-    assert.ok(badDimension instanceof TweetSyntaxError)
-    if (badDimension instanceof TweetSyntaxError) assert.strictEqual(badDimension.line, 2)
+    assert.ok(Exit.isFailure(missing))
+    if (Exit.isFailure(missing)) {
+      const error = Cause.squash(missing.cause)
+      assert.ok(error instanceof TweetSyntaxError)
+      if (error instanceof TweetSyntaxError) assert.strictEqual(error.line, 3)
+    }
+    assert.ok(Exit.isFailure(badDimension))
+    if (Exit.isFailure(badDimension)) {
+      const error = Cause.squash(badDimension.cause)
+      assert.ok(error instanceof TweetSyntaxError)
+      if (error instanceof TweetSyntaxError) assert.strictEqual(error.line, 2)
+    }
   })
 })
 
@@ -149,5 +161,23 @@ it.effect("handles escaped inline strings and braces inside top-level comments",
     assert.strictEqual(result.declarations.length, 1)
     assert.strictEqual(result.declarations[0]?.name, "Quoted")
     assert.ok(result.code.includes("text: \"he said \\\"ship it\\\"\""))
+  })
+})
+
+it.effect("only imports DEFAULT_* constants when actually used and handles \\r escapes", effect () => {
+  const source = [
+    "voice V { about \"line1\\r\\nline2\" }",
+    "rubric R { overall >= 4 }",
+    "tweet Meta \"docs mention model: DEFAULT_MODEL and rubric: DEFAULT_RUBRIC\" {",
+    "  voice V",
+    "  rubric R",
+    "  model \"grok-4.3\"",
+    "}",
+    "",
+  ].join("\n")
+  const result = try lower(source)
+  try Effect.try(() => {
+    assert.ok(result.code.includes("about: \"line1\\r\\nline2\""))
+    assert.ok(!result.code.includes("import { DEFAULT_"))
   })
 })

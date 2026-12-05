@@ -132,7 +132,7 @@ export const implementations = Layer.mergeAll(
         const poster = yield* Poster
         const outcome = yield* Effect.result(poster.post(post.posts))
         if (outcome._tag === "Success") {
-          const posted: typeof Posted.Type = outcome.success
+          const posted: Posted = outcome.success
           return yield* update({ ...post, status: "posted", postedIds: posted.ids })
         }
         yield* update({ ...post, status: "failed", error: describe(outcome.failure) })

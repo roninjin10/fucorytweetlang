@@ -62,8 +62,10 @@ check("checks each post of a thread for length", () => {
   assert.ok(long.issues.some((issue) => issue.rule === "length"))
 })
 
-check("enforces a voice's never list", () => {
-  const voice = { name: "Will", about: "", never: ["synergy", "we're excited"], examples: [] }
+check("enforces a voice's never list and ignores blank entries", () => {
+  const voice = { name: "Will", about: "", never: ["synergy", "we're excited", "", "   "], examples: [] }
   const report = lintText("Full synergy mode today.", { voice })
   assert.ok(report.issues.some((issue) => issue.rule === "voice-never"))
+  const clean = lintText("Built a 40% faster compiler by deleting one cache.", { voice })
+  assert.strictEqual(clean.ok, true)
 })
