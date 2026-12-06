@@ -35,6 +35,16 @@ const checkBuildTestExamples = CiJob.make("check-build-test-examples", {
       timeoutSeconds: 300,
     },
     {
+      name: "fuzz",
+      run: "bun run test:fuzz",
+      timeoutSeconds: 300,
+    },
+    {
+      name: "bench-smoke",
+      run: "bun run bench -- --smoke",
+      timeoutSeconds: 180,
+    },
+    {
       name: "examples",
       run: "bun run examples",
       timeoutSeconds: 300,

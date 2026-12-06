@@ -1,5 +1,8 @@
 # fucorytweetlang
 
+[![CI](https://github.com/roninjin10/fucorytweetlang/actions/workflows/ci.yml/badge.svg)](https://github.com/roninjin10/fucorytweetlang/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 A friend joked on X that a DSL composed my tweet. This repository makes the joke true.
 
 fucorytweetlang is a superset of [VibeLang](https://vibelang.sh) for composing posts on X. A `.tweet` file is a VibeLang module plus six declaration forms: `voice`, `thought`, `rubric`, `tweet`, `thread` and `schedule`. The compiler lowers them to typed VibeLang constants. The runtime turns a shower thought into drafts with [Grok](https://docs.grok.com), drops the ones that trip a deterministic anti-slop linter, has Grok judge the rest against a rubric, rewrites the winner in your voice, and only lets a post into the schedule if it passes the gate. [Smithers](https://github.com/smithersai/smithers) flows make the whole thing a durable workflow. Nothing is posted unless you say `--live`.
@@ -120,10 +123,14 @@ Grok is the one frontier model that can read X while it works: the Responses API
 ```sh
 bun install
 bun run build       # vibe
-bun run test        # vitest
+bun run test        # vitest (unit, integration, and fuzz/invariant suites)
+bun run test:fuzz   # randomized fuzz & state-machine invariants (test/fuzz.test.ts)
+bun run bench       # p50/p95/p99 latency and ops/sec benchmarks (bench/run.ts)
 bun run check       # format and lint
 bun run examples    # lower and type-check examples/*.tweet
 ```
+
+See [docs/architecture.md](docs/architecture.md) for the compiler pipeline, judging, scheduling, and security boundaries, and [AGENTS.md](AGENTS.md) for contributor/agent conventions.
 
 ## Why a language
 

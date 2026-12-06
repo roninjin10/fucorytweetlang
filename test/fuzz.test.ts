@@ -1,0 +1,666 @@
+import { Effect, Exit, Layer } from "effect"
+import { describe, expect, it } from "vitest"
+import { lower, TweetSyntaxError } from "../src/compiler/Lower.vibe"
+import { rank } from "../src/runtime/Compose.vibe"
+import {
+  ArchiveError,
+  byEngagement,
+  engagement,
+  exemplary,
+  parseArchive,
+  type Post,
+  postFromApi,
+  postFromArchive,
+} from "../src/runtime/Corpus.vibe"
+import { fits, overBy, urls, weightedLength } from "../src/runtime/Length.vibe"
+import { lint } from "../src/runtime/Lint.vibe"
+import {
+  type Candidate,
+  DEFAULT_VOICE,
+  type Dimension,
+  DIMENSIONS,
+  gateFailures,
+  type Rubric,
+  type ScheduledPost,
+  type Scorecard,
+  scoreOf,
+} from "../src/runtime/Model.vibe"
+import { render } from "../src/runtime/Prompts.vibe"
+import { publishDue } from "../src/runtime/Publish.vibe"
+import { BadInstant, due, parseInstant, toIso, upcoming } from "../src/runtime/Schedule.vibe"
+import { enqueue, memoryStore, ScheduleStore, update } from "../src/runtime/Store.vibe"
+import { Poster, PostError, postUrl } from "../src/runtime/X.vibe"
+
+// Deterministic PRNG (Mulberry32) so every fuzz failure is 100% reproducible.
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function int(rng: () => number, min: number, max: number): number {
+  return min + Math.floor(rng() * (max - min + 1))
+}
+
+function pick<T>(rng: () => number, items: ReadonlyArray<T>): T {
+  return items[Math.floor(rng() * items.length)]!
+}
+
+function randomString(rng: () => number, alphabet: string, minLen: number, maxLen: number): string {
+  const len = int(rng, minLen, maxLen)
+  let out = ""
+  for (let i = 0; i < len; i += 1) {
+    out += alphabet[Math.floor(rng() * alphabet.length)]!
+  }
+  return out
+}
+
+describe("Fuzz & Property Invariants: Compiler / Lowering", () => {
+  it("never throws uncaught exceptions across 600 adversarial compiler inputs", () => {
+    const rng = mulberry32(0xc0de_f001)
+    const fragments = [
+      "voice ",
+      "thought ",
+      "rubric ",
+      "tweet ",
+      "thread ",
+      "schedule ",
+      "export ",
+      "from ",
+      "about ",
+      "handle ",
+      "sounds like ",
+      "never ",
+      "example ",
+      "specificity >= 4",
+      "slop <= 1",
+      "max 280",
+      "variants 6",
+      "posts 3",
+      "search x web",
+      "stages draft lint",
+      "post Foo",
+      "at \"2026-12-02 09:00 America/Los_Angeles\"",
+      "{",
+      "}",
+      "\"",
+      "'",
+      "`",
+      "\\",
+      "\\n",
+      "// comment\n",
+      "/* block */",
+      "/* unterminated",
+      "\n",
+      ";",
+      "\u2028",
+      "\u2029",
+      "Foo",
+      "Bar123",
+      "999",
+      "-42",
+      ">=",
+      "<=",
+      ">",
+      "<",
+      "@#$%^&*()",
+      "🏴‍☠️",
+      "const x = 1\n",
+    ]
+
+    for (let i = 0; i < 600; i += 1) {
+      const count = int(rng, 0, 24)
+      let src = ""
+      for (let j = 0; j < count; j += 1) {
+        src += pick(rng, fragments)
+      }
+      const exit = Effect.runSyncExit(lower(src))
+      if (Exit.isFailure(exit)) {
+        const failure = exit.cause.reasons.find((r) => r._tag === "Fail")
+        expect(failure).toBeDefined()
+        if (failure && failure._tag === "Fail") {
+          expect(failure.error).toBeInstanceOf(TweetSyntaxError)
+          expect(Number.isFinite(failure.error.line)).toBe(true)
+          expect(failure.error.line).toBeGreaterThanOrEqual(0)
+          expect(failure.error.message.length).toBeGreaterThan(0)
+        }
+      } else {
+        expect(typeof exit.value.code).toBe("string")
+        expect(Array.isArray(exit.value.declarations)).toBe(true)
+      }
+    }
+  })
+
+  it("preserves exact source line numbers and declaration metadata across 300 generated programs", () => {
+    const rng = mulberry32(0xc0de_f002)
+    const safeChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,!?-_/@#:'\t"
+
+    const esc = (s: string) =>
+      s.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/\n/g, "\\n").replace(/\t/g, "\\t")
+
+    for (let i = 0; i < 300; i += 1) {
+      const about = randomString(rng, safeChars, 1, 40)
+      const thoughtText = randomString(rng, safeChars, 1, 50)
+      const minScore = int(rng, 1, 5)
+      const maxSlop = int(rng, 1, 5)
+      const variants = int(rng, 1, 10)
+      const leadingBlanks = int(rng, 0, 3)
+
+      const lines: Array<string> = []
+      for (let b = 0; b < leadingBlanks; b += 1) lines.push(`// header ${b}`)
+      const voiceLine = lines.length + 1
+      lines.push(`voice V${i} {`)
+      lines.push(`  handle "@user${i}"`)
+      lines.push(`  about "${esc(about)}"`)
+      lines.push(`  never "hashtags", "emoji"`)
+      lines.push(`}`)
+      lines.push("")
+      const thoughtLine = lines.length + 1
+      lines.push(`thought T${i} "${esc(thoughtText)}"`)
+      const rubricLine = lines.length + 1
+      lines.push(`rubric R${i} {`)
+      lines.push(`  specificity >= ${minScore}`)
+      lines.push(`  slop <= ${maxSlop}`)
+      lines.push(`}`)
+      const tweetLine = lines.length + 1
+      lines.push(`tweet P${i} from T${i} {`)
+      lines.push(`  voice V${i}`)
+      lines.push(`  rubric R${i}`)
+      lines.push(`  variants ${variants}`)
+      lines.push(`}`)
+      const sentinelLine = lines.length + 1
+      lines.push(`// SENTINEL_${i}`)
+
+      const source = lines.join("\n") + "\n"
+      const result = Effect.runSync(lower(source))
+
+      expect(result.declarations.map((d) => ({ kind: d.kind, name: d.name, line: d.line }))).toEqual([
+        { kind: "voice", name: `V${i}`, line: voiceLine },
+        { kind: "thought", name: `T${i}`, line: thoughtLine },
+        { kind: "rubric", name: `R${i}`, line: rubricLine },
+        { kind: "tweet", name: `P${i}`, line: tweetLine },
+      ])
+
+      const emittedLines = result.code.split("\n")
+      expect(emittedLines[sentinelLine - 1]).toBe(`// SENTINEL_${i}`)
+    }
+  })
+})
+
+describe("Fuzz & Property Invariants: Prompt Template Rendering (Security & Idempotence)", () => {
+  it("resists prototype pollution and recursive template injection across 600 randomized cases", () => {
+    const rng = mulberry32(0x5ec0_f003)
+    const protoKeys = [
+      "toString",
+      "valueOf",
+      "constructor",
+      "hasOwnProperty",
+      "isPrototypeOf",
+      "propertyIsEnumerable",
+      "toLocaleString",
+      "__proto__",
+      "prototype",
+    ]
+    const validKeys = ["voice", "rules", "format", "banned", "dimensions", "gate", "limit", "alpha", "beta"]
+    const payloadAlphabet = "abcxyz0123456789 {}[]$\\\n\t'\"<>;"
+
+    for (let i = 0; i < 600; i += 1) {
+      const protoKey = pick(rng, protoKeys)
+      const k1 = pick(rng, validKeys)
+      const k2 = pick(rng, validKeys)
+      const unknownKey = `unknown_${i}`
+
+      // Injection payload attempts to expand {{k2}}, {{protoKey}}, and $& / $1 JS replacement specials
+      const rawVal1 = `val_${randomString(rng, payloadAlphabet, 0, 20)}_{{${k2}}}_{{${protoKey}}}_$&_$1`
+      const rawVal2 = `safe_${i}_${randomString(rng, "abcdef012345 ", 1, 15)}`
+
+      // Also test with an object inheriting from a polluted prototype
+      const parent = { inheritedSecret: "LEAKED", [protoKey]: "POLLUTED" }
+      const vars: Record<string, string> = Object.create(parent)
+      vars[k1] = rawVal1
+      if (k2 !== k1) vars[k2] = rawVal2
+
+      const template =
+        `[{{${k1}}}] [{{ ${protoKey} }}] [{{inheritedSecret}}] [{{${unknownKey}}}] [{{${k2}}}]`
+      const rendered = render(template, vars)
+
+      // 1. Prototype & inherited keys MUST NOT be expanded
+      expect(rendered).toContain(`[{{ ${protoKey} }}]`)
+      expect(rendered).toContain("[{{inheritedSecret}}]")
+      expect(rendered).not.toContain("LEAKED")
+      expect(rendered).not.toContain("POLLUTED")
+
+      // 2. Unknown placeholders MUST stay verbatim
+      expect(rendered).toContain(`[{{${unknownKey}}}]`)
+
+      // 3. Single-pass non-recursive substitution: injected {{k2}} inside rawVal1 stays literal!
+      expect(rendered).toContain(`[${rawVal1}]`)
+
+      // 4. Idempotence when substituted values contain no placeholders
+      const cleanVars = { [k1]: rawVal2 }
+      const cleanTpl = `prefix {{${k1}}} mid {{${unknownKey}}} suffix`
+      const once = render(cleanTpl, cleanVars)
+      const twice = render(once, cleanVars)
+      expect(twice).toBe(once)
+    }
+  })
+})
+
+describe("Fuzz & Property Invariants: Handle Normalization, URLs & Corpus Archive Parsing", () => {
+  it("enforces handle normalization idempotence and safe URL construction across 500 cases", () => {
+    const rng = mulberry32(0x1a4d_f004)
+    const handleChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+    const normalizeHandle = (raw: string): string => raw.trim().replace(/^@+/, "")
+
+    for (let i = 0; i < 500; i += 1) {
+      const prefix = "@".repeat(int(rng, 0, 4))
+      const padL = " ".repeat(int(rng, 0, 3))
+      const padR = " ".repeat(int(rng, 0, 3))
+      const core = randomString(rng, handleChars, 1, 20)
+      const raw = `${padL}${prefix}${core}${padR}`
+      const tweetId = String(int(rng, 1, 999_999_999))
+
+      const norm1 = normalizeHandle(raw)
+      const norm2 = normalizeHandle(norm1)
+      expect(norm2).toBe(norm1)
+      expect(norm1).toBe(core)
+
+      // postUrl strips a single leading '@' so postUrl("@h", id) === postUrl("h", id)
+      const urlBare = postUrl(norm1, tweetId)
+      const urlAt = postUrl(`@${norm1}`, tweetId)
+      expect(urlAt).toBe(urlBare)
+      expect(urlBare).toBe(`https://x.com/${core}/status/${tweetId}`)
+      expect(urlBare.includes("@@")).toBe(false)
+    }
+  })
+
+  it("never throws uncaught exceptions on 500 arbitrary archive/API payloads", () => {
+    const rng = mulberry32(0x1a4d_f005)
+    const tokens = [
+      "window.YTD.tweets.part0 = ",
+      "[",
+      "]",
+      "{",
+      "}",
+      "\"tweet\":",
+      "\"id_str\":\"123\"",
+      "\"full_text\":\"hello &amp; &lt;world&gt;\"",
+      "\"favorite_count\":\"NaN\"",
+      "\"retweet_count\":-5",
+      "\"created_at\":\"not-a-date\"",
+      "null",
+      "true",
+      ",",
+      ":",
+      "\"\"",
+      "garbage",
+    ]
+
+    for (let i = 0; i < 500; i += 1) {
+      const len = int(rng, 0, 14)
+      let payload = ""
+      for (let j = 0; j < len; j += 1) payload += pick(rng, tokens)
+
+      const exit = Effect.runSyncExit(parseArchive(payload))
+      if (Exit.isFailure(exit)) {
+        const failure = exit.cause.reasons.find((r) => r._tag === "Fail")
+        expect(failure).toBeDefined()
+        if (failure && failure._tag === "Fail") {
+          expect(failure.error).toBeInstanceOf(ArchiveError)
+        }
+      } else {
+        const seenIds = new Set<string>()
+        for (const post of exit.value) {
+          expect(seenIds.has(post.id)).toBe(false)
+          seenIds.add(post.id)
+          expect(post.likes).toBeGreaterThanOrEqual(0)
+          expect(post.reposts).toBeGreaterThanOrEqual(0)
+          expect(post.replies).toBeGreaterThanOrEqual(0)
+        }
+      }
+
+      // Direct object decoders handle arbitrary non-records cleanly
+      expect(postFromArchive(payload)).toBeUndefined()
+      expect(postFromApi(payload)).toBeUndefined()
+    }
+  })
+})
+
+describe("Fuzz & Property Invariants: Weighted Length, Anti-Slop Linter & Ranking", () => {
+  it("satisfies length, NFC invariance, and lint consistency across 500 randomized strings", () => {
+    const rng = mulberry32(0x1e46_f006)
+    const chunks = [
+      "hello ",
+      "compiler ",
+      "e\u0301",
+      "\u00e9",
+      "日本語",
+      "🏴‍☠️",
+      "👨‍👩‍👧‍👦",
+      "https://example.com/a/b ",
+      "#slop ",
+      "— ",
+      "Here's the thing ",
+      "delve ",
+      "agree? ",
+      "1/ ",
+      "\"quotes\" ",
+      "“curly” ",
+      "\n\n",
+      "42ms ",
+    ]
+
+    for (let i = 0; i < 500; i += 1) {
+      const count = int(rng, 0, 12)
+      let text = ""
+      for (let j = 0; j < count; j += 1) text += pick(rng, chunks)
+
+      const w = weightedLength(text)
+      expect(Number.isInteger(w)).toBe(true)
+      expect(w).toBeGreaterThanOrEqual(0)
+      expect(weightedLength(text.normalize("NFC"))).toBe(w)
+
+      const limit = int(rng, 10, 320)
+      expect(fits(text, limit)).toBe(w <= limit)
+      expect(overBy(text, limit)).toBe(Math.max(0, w - limit))
+
+      const report1 = lint([text], { max: limit, voice: DEFAULT_VOICE })
+      const report2 = lint([text], { max: limit, voice: DEFAULT_VOICE })
+      expect(report1).toEqual(report2)
+      expect(report1.ok).toBe(report1.issues.every((issue) => issue.severity !== "error"))
+      expect(report1.weightedLength).toBe(w)
+    }
+  })
+
+  it("preserves permutation, monotonicity, and idempotence for engagement, candidate ranking, and rubric gates (500 cases)", () => {
+    const rng = mulberry32(0x7a4c_f007)
+
+    for (let trial = 0; trial < 250; trial += 1) {
+      const n = int(rng, 0, 25)
+      const posts: Array<Post> = Array.from({ length: n }, (_, idx) => ({
+        id: `p-${trial}-${idx}`,
+        text: idx % 3 === 0
+          ? `measured pass ${idx} took ${10 + idx}ms after removing one redundant hash table lookup from hot loop.`
+          : `short ${idx} https://x.com`,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        likes: int(rng, 0, 1000),
+        reposts: int(rng, 0, 500),
+        replies: int(rng, 0, 500),
+        isReply: rng() < 0.2,
+        isRepost: rng() < 0.2,
+      }))
+
+      const snapshotIds = posts.map((p) => p.id)
+      const sorted1 = byEngagement(posts)
+      const sorted2 = byEngagement(sorted1)
+
+      // Non-mutating & exact permutation
+      expect(posts.map((p) => p.id)).toEqual(snapshotIds)
+      expect(sorted1.map((p) => p.id).sort()).toEqual([...snapshotIds].sort())
+      // Non-increasing engagement & idempotent engagement order
+      for (let k = 1; k < sorted1.length; k += 1) {
+        expect(engagement(sorted1[k - 1]!)).toBeGreaterThanOrEqual(engagement(sorted1[k]!))
+      }
+      expect(sorted2.map(engagement)).toEqual(sorted1.map(engagement))
+
+      // Exemplary subset guarantees
+      const ex = exemplary(posts)
+      for (let k = 0; k < ex.length; k += 1) {
+        const p = ex[k]!
+        expect(p.isReply).toBe(false)
+        expect(p.isRepost).toBe(false)
+        expect(weightedLength(p.text)).toBeGreaterThanOrEqual(40)
+        expect(weightedLength(p.text)).toBeLessThanOrEqual(280)
+        expect(urls(p.text).length).toBe(0)
+        expect(p.text.startsWith("@")).toBe(false)
+        expect(lint([p.text], { allowEmoji: true }).ok).toBe(true)
+        if (k > 0) expect(engagement(ex[k - 1]!)).toBeGreaterThanOrEqual(engagement(p))
+      }
+    }
+
+    for (let trial = 0; trial < 250; trial += 1) {
+      const n = int(rng, 1, 12)
+      const candidates: Array<Candidate> = Array.from({ length: n }, (_, idx) => {
+        const text = rng() < 0.4
+          ? "Here's the thing #slop — delve"
+          : `concrete benchmark ${idx}: reduced allocation overhead by ${5 + idx}% on arm64.`
+        const scorecard: Scorecard = {
+          scores: DIMENSIONS.map((dim) => ({ dimension: dim, score: int(rng, 1, 5), note: "n" })),
+          verdict: pick(rng, ["publish", "revise", "kill"] as const),
+          strongestLine: text,
+          fix: "",
+        }
+        return {
+          draft: { angle: `a-${idx}`, posts: [text] },
+          lint: lint([text], { max: 280 }),
+          scorecard,
+        }
+      })
+
+      const ranked1 = rank(candidates)
+      const ranked2 = rank(ranked1)
+      expect(ranked1.length).toBe(candidates.length)
+
+      const errCount = (c: Candidate) => c.lint.issues.filter((issue) => issue.severity === "error").length
+      const keyOf = (c: Candidate) => [
+        errCount(c),
+        -(c.scorecard ? scoreOf(c.scorecard, "overall") : 0),
+        c.scorecard ? scoreOf(c.scorecard, "slop") : 0,
+        -(c.scorecard ? scoreOf(c.scorecard, "specificity") : 0),
+      ]
+      for (let k = 1; k < ranked1.length; k += 1) {
+        const prev = keyOf(ranked1[k - 1]!)
+        const curr = keyOf(ranked1[k]!)
+        const cmp = prev[0]! - curr[0]! || prev[1]! - curr[1]! || prev[2]! - curr[2]! || prev[3]! - curr[3]!
+        expect(cmp).toBeLessThanOrEqual(0)
+      }
+      expect(ranked2.map(keyOf)).toEqual(ranked1.map(keyOf))
+
+      // Rubric gate evaluation soundness
+      const rubric: Rubric = {
+        name: "R",
+        gates: Array.from({ length: int(rng, 0, 5) }, () => ({
+          dimension: pick(rng, DIMENSIONS) as Dimension,
+          op: pick(rng, [">=", "<="] as const),
+          value: int(rng, 1, 5),
+        })),
+      }
+      const sc = candidates[0]!.scorecard!
+      const failures = gateFailures(rubric, sc)
+      for (const f of failures) {
+        const got = scoreOf(sc, f.dimension)
+        expect(f.got).toBe(got)
+        expect(f.op === ">=" ? got < f.wanted : got > f.wanted).toBe(true)
+      }
+      const expectedFailures = rubric.gates.filter((g) => {
+        const got = scoreOf(sc, g.dimension)
+        return g.op === ">=" ? got < g.value : got > g.value
+      })
+      expect(failures.length).toBe(expectedFailures.length)
+    }
+  })
+})
+
+describe("Fuzz & Property Invariants: Scheduler State Machine & Instant Parser", () => {
+  it("fuzzes parseInstant on 500 malformed inputs and verifies ISO/IANA roundtrips", () => {
+    const rng = mulberry32(0x5c4e_f008)
+    const badPieces = ["2026", "99", "00", "-", " ", "T", ":", "Z", "+08:00", "Mars/Phobos", "UTC", "abc", "\n"]
+
+    for (let i = 0; i < 500; i += 1) {
+      const len = int(rng, 0, 8)
+      let raw = ""
+      for (let j = 0; j < len; j += 1) raw += pick(rng, badPieces)
+
+      const exit = Effect.runSyncExit(parseInstant(raw))
+      if (Exit.isFailure(exit)) {
+        const failure = exit.cause.reasons.find((r) => r._tag === "Fail")
+        expect(failure).toBeDefined()
+        if (failure && failure._tag === "Fail") {
+          expect(failure.error).toBeInstanceOf(BadInstant)
+        }
+      } else {
+        expect(Number.isFinite(exit.value)).toBe(true)
+      }
+    }
+
+    // Valid generated ISO instants roundtrip cleanly through toIso -> parseInstant
+    const baseMillis = Date.parse("2026-01-01T00:00:00.000Z")
+    for (let i = 0; i < 200; i += 1) {
+      const ms = baseMillis + int(rng, 0, 365 * 24 * 60) * 60_000
+      const iso = toIso(ms)
+      const parsed = Effect.runSync(parseInstant(iso))
+      expect(parsed).toBe(ms)
+    }
+  })
+
+  it("enforces disjoint partition, chronological ordering, and monotonicity across 500 schedules", () => {
+    const rng = mulberry32(0x5c4e_f009)
+    const statuses = ["pending", "posted", "failed", "cancelled"] as const
+    const baseMillis = Date.parse("2026-12-01T00:00:00.000Z")
+
+    for (let trial = 0; trial < 500; trial += 1) {
+      const count = int(rng, 0, 20)
+      const posts: Array<ScheduledPost> = Array.from({ length: count }, (_, idx) => {
+        const atMs = baseMillis + int(rng, -50_000, 50_000) * 1_000
+        return {
+          id: `s-${trial}-${idx}`,
+          spec: `Spec${idx}`,
+          posts: [`post ${idx}`],
+          at: toIso(atMs),
+          status: pick(rng, statuses),
+          createdAt: toIso(baseMillis - 100_000_000),
+          postedIds: [],
+        }
+      })
+
+      const now1 = baseMillis + int(rng, -60_000, 20_000) * 1_000
+      const now2 = now1 + int(rng, 0, 60_000) * 1_000
+
+      const d1 = due(posts, now1)
+      const u1 = upcoming(posts, now1)
+      const d2 = due(posts, now2)
+      const u2 = upcoming(posts, now2)
+
+      // 1. Disjoint partition of pending posts
+      const d1Ids = new Set(d1.map((p) => p.id))
+      const u1Ids = new Set(u1.map((p) => p.id))
+      for (const id of d1Ids) expect(u1Ids.has(id)).toBe(false)
+
+      const pendingCount = posts.filter((p) => p.status === "pending").length
+      expect(d1.length + u1.length).toBe(pendingCount)
+
+      // 2. Only pending posts, sorted oldest-first, matching threshold
+      for (let k = 0; k < d1.length; k += 1) {
+        expect(d1[k]!.status).toBe("pending")
+        expect(Date.parse(d1[k]!.at)).toBeLessThanOrEqual(now1)
+        if (k > 0) expect(Date.parse(d1[k - 1]!.at)).toBeLessThanOrEqual(Date.parse(d1[k]!.at))
+      }
+      for (let k = 0; k < u1.length; k += 1) {
+        expect(u1[k]!.status).toBe("pending")
+        expect(Date.parse(u1[k]!.at)).toBeGreaterThan(now1)
+        if (k > 0) expect(Date.parse(u1[k - 1]!.at)).toBeLessThanOrEqual(Date.parse(u1[k]!.at))
+      }
+
+      // 3. Monotonicity as time advances (now1 <= now2): due grows, upcoming shrinks
+      const d2Ids = new Set(d2.map((p) => p.id))
+      const u2Ids = new Set(u2.map((p) => p.id))
+      for (const id of d1Ids) expect(d2Ids.has(id)).toBe(true)
+      for (const id of u2Ids) expect(u1Ids.has(id)).toBe(true)
+    }
+  })
+
+  it("enforces at-most-once delivery and publishDue idempotence across 100 randomized state-machine traces", async () => {
+    const rng = mulberry32(0x5c4e_f00a)
+
+    for (let trace = 0; trace < 100; trace += 1) {
+      const now = Date.now()
+      const attemptedByPost = new Map<string, number>()
+
+      const flakyPoster = Layer.succeed(Poster, {
+        post: (texts) =>
+          Effect.gen(function*() {
+            const key = texts[0] ?? ""
+            attemptedByPost.set(key, (attemptedByPost.get(key) ?? 0) + 1)
+            if (key.includes("FAIL_ME")) {
+              return yield* new PostError({ reason: "simulated X outage", status: 503 })
+            }
+            return { ids: texts.map((_, idx) => `x-${trace}-${idx}`), urls: [] }
+          }),
+      })
+
+      const layer = Layer.mergeAll(memoryStore, flakyPoster)
+
+      await Effect.runPromise(
+        Effect.gen(function*() {
+          const store = yield* ScheduleStore
+          const total = int(rng, 2, 10)
+          const cancelledIds = new Set<string>()
+          const futureIds = new Set<string>()
+
+          for (let i = 0; i < total; i += 1) {
+            const isFuture = rng() < 0.35
+            const willFail = rng() < 0.3
+            const id = `trace-${trace}-post-${i}`
+            const atMs = isFuture ? now + 3_600_000 + i * 1_000 : now - 60_000 - (total - i) * 1_000
+            if (isFuture) futureIds.add(id)
+
+            const post: ScheduledPost = {
+              id,
+              spec: `Spec${i}`,
+              posts: [`${willFail ? "FAIL_ME:" : "OK:"}${id}`],
+              at: toIso(atMs),
+              status: "pending",
+              createdAt: toIso(now - 120_000),
+              postedIds: [],
+            }
+            yield* enqueue(post)
+
+            // Randomly cancel some pending posts before publishDue
+            if (rng() < 0.25) {
+              cancelledIds.add(id)
+              yield* update({ ...post, status: "cancelled" })
+            }
+          }
+
+          // First publishDue run
+          const report1 = yield* publishDue()
+          // Second immediate publishDue run MUST be a complete no-op (idempotent!)
+          const report2 = yield* publishDue()
+          expect(report2.outcomes).toEqual([])
+
+          const finalPosts = yield* store.all()
+          expect(finalPosts.length).toBe(total)
+
+          for (const post of finalPosts) {
+            const attempts = attemptedByPost.get(post.posts[0]!) ?? 0
+            if (cancelledIds.has(post.id)) {
+              expect(post.status).toBe("cancelled")
+              expect(attempts).toBe(0)
+            } else if (futureIds.has(post.id)) {
+              expect(post.status).toBe("pending")
+              expect(attempts).toBe(0)
+            } else if (post.posts[0]!.includes("FAIL_ME")) {
+              expect(post.status).toBe("failed")
+              expect(post.error).toBeDefined()
+              expect(attempts).toBe(1)
+            } else {
+              expect(post.status).toBe("posted")
+              expect(post.postedIds.length).toBe(1)
+              expect(attempts).toBe(1)
+            }
+          }
+
+          // Outcomes count equals exact non-cancelled due posts
+          const expectedProcessed = finalPosts.filter(
+            (p) => !cancelledIds.has(p.id) && !futureIds.has(p.id),
+          ).length
+          expect(report1.outcomes.length).toBe(expectedProcessed)
+        }).pipe(Effect.provide(layer)),
+      )
+    }
+  })
+})

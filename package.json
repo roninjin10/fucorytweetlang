@@ -50,6 +50,8 @@
     "build": "vibe",
     "dev": "node scripts/dev.mjs",
     "test": "vitest run",
+    "test:fuzz": "vitest run test/fuzz.test.ts",
+    "bench": "bun bench/run.ts",
     "format": "vibe format --write",
     "lint": "vibe lint -p tsconfig.test.json",
     "check": "vibe format --check && vibe lint -p tsconfig.test.json",
