@@ -1,0 +1,35 @@
+{
+  "apiVersion": 1,
+  "contributes": {
+    "triggers": [
+      {
+        "on": "cron",
+        "flow": "gardening",
+        "cron": "15 9 * * *",
+        "timezone": "America/Los_Angeles",
+        "overlap": "skip",
+        "catchUp": "none",
+        "title": "Daily fucorytweetlang gardening"
+      },
+      {
+        "on": "manual",
+        "flow": "gardening",
+        "title": "Run daily fucorytweetlang gardening"
+      },
+      {
+        "on": "cron",
+        "flow": "deps-rebuild",
+        "cron": "15 5 * * *",
+        "timezone": "America/Los_Angeles",
+        "overlap": "skip",
+        "catchUp": "none",
+        "title": "Daily vibelang/@smthrs/* version check and full rebuild/test/examples"
+      },
+      {
+        "on": "manual",
+        "flow": "deps-rebuild",
+        "title": "Run deps-rebuild"
+      }
+    ]
+  }
+}
