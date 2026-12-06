@@ -7,7 +7,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { lower } from "../compiler/Lower.vibe"
 import { compose, formatResult } from "../runtime/Compose.vibe"
 import { formatReport, lint, lintText } from "../runtime/Lint.vibe"
-import { Grok } from "../runtime/Grok.vibe"
 import { live } from "../runtime/Live.vibe"
 import type { Format, SearchSource, TweetSpec, Voice } from "../runtime/Model.vibe"
 import { DEFAULT_MODEL, DEFAULT_RUBRIC, Voice as VoiceSchema } from "../runtime/Model.vibe"
@@ -21,7 +20,18 @@ import { deriveVoice } from "../runtime/Derive.vibe"
 import { publishDue as publishDuePosts } from "../runtime/Publish.vibe"
 import { pullOwnPosts } from "../runtime/Pull.vibe"
 import { CorpusStore, updateWorkspace, WorkspaceStore } from "../runtime/Workspace.vibe"
-import { flagBoolean, flagList, flagNumber, flagString, parseArgs, type Parsed } from "./Args.vibe"
+import {
+  flagBoolean,
+  FlagError,
+  flagList,
+  flagOptionalString,
+  flagPort,
+  flagPositiveInt,
+  flagPositiveNumber,
+  flagString,
+  parseArgs,
+  type Parsed,
+} from "./Args.vibe"
 import { argv, exitWith, packageRoot, runInherited, vibeBinary } from "./Host.ts"
 
 export error UsageError {
@@ -38,7 +48,7 @@ const USAGE = `fucorytweetlang: a VibeLang superset for composing, judging and s
       --schedule enqueues every schedule declaration whose tweet passed the gate.
 
   fucorytweetlang draft "<shower thought>" [--voice <voice.json>] [--variants 6] [--max 280]
-      [--thread <posts>] [--long] [--model grok-4.7] [--search x,web] [--context "<text>"] [--json]
+      [--thread <posts>] [--long] [--model grok-4.7] [--search x,web] [--context "<text>"] [--name <Name>] [--json]
       Shower thought in, scored post out. Nothing is posted.
 
   fucorytweetlang lint "<text>" [--max 280] [--allow-links]
@@ -74,7 +84,7 @@ const USAGE = `fucorytweetlang: a VibeLang superset for composing, judging and s
       Print the prompt an agent reads to learn fucorytweetlang (SKILL.md).
 
 Environment: XAI_API_KEY (and optional XAI_BASE_URL) for Grok. X_ACCESS_TOKEN (OAuth 2.0 user token with tweet.write) and X_HANDLE for --live.
-Store: ${DEFAULT_STORE_PATH} (override with --store <path> or FUCORY_STORE).`
+Store: ${DEFAULT_STORE_PATH} (override with --store <path> or FUCORY_STORE; also --workspace <path>, --corpus <path>).`
 
 const BUILD_TSCONFIG = `{
   "compilerOptions": {
@@ -92,8 +102,6 @@ const BUILD_TSCONFIG = `{
 }
 `
 
-const BOOLEAN_FLAGS = new Set(["live", "schedule", "json", "long", "allow-links", "force", "help"])
-
 function baseName(path: string): string {
   const file = path.split(/[\\/]/).at(-1) ?? path
   const stem = file.replace(/\.tweet$/, "")
@@ -101,26 +109,27 @@ function baseName(path: string): string {
   return safe === "" ? "program" : safe
 }
 
-effect function optionalNumber(parsed: Parsed, name: string) {
-  if (!parsed.flags.has(name)) return undefined
-  const value = flagNumber(parsed, name)
-  if (value === undefined) throw new UsageError({ message: `--${name} must be a number.` })
-  return value
+function describeError(error: unknown): string {
+  if (typeof error === "object" && error !== null) {
+    if ("reason" in error && typeof error.reason === "string") return error.reason
+    if ("message" in error && typeof error.message === "string") return error.message
+  }
+  return String(error)
 }
 
 effect function readVoice(path: string | undefined) {
-  if (path === undefined) {
-    const workspace = try (try WorkspaceStore).load()
-    const corpus = try (try CorpusStore).load()
-    return voiceWithExamples(workspace.voice, corpus.posts, 12)
+  if (path !== undefined) {
+    const fs = try FileSystem.FileSystem
+    const text = try fs.readFileString(path)
+    const raw = try Effect.try({
+      try: () => JSON.parse(text),
+      catch: () => new UsageError({ message: `${path} is not JSON.` }),
+    })
+    return try Schema.decodeUnknownEffect(VoiceSchema)(raw)
   }
-  const fs = try FileSystem.FileSystem
-  const text = try fs.readFileString(path)
-  const raw = try Effect.try({
-    try: () => JSON.parse(text),
-    catch: () => new UsageError({ message: `${path} is not JSON.` }),
-  })
-  return try Schema.decodeUnknownEffect(VoiceSchema)(raw)
+  const workspace = try (try WorkspaceStore).load()
+  const corpus = try (try CorpusStore).load()
+  return corpus.posts.length === 0 ? workspace.voice : voiceWithExamples(workspace.voice, corpus.posts, 12)
 }
 
 effect function compileCommand(parsed: Parsed) {
@@ -129,7 +138,7 @@ effect function compileCommand(parsed: Parsed) {
   const fs = try FileSystem.FileSystem
   const path = try Path.Path
   const source = try fs.readFileString(input)
-  const runtime = flagString(parsed, "runtime")
+  const runtime = try flagOptionalString(parsed, "runtime")
   const lowered = try lower(source, runtime === undefined ? {} : { runtime })
   const out = flagString(parsed, "out") ?? `.fucory/build/${baseName(input)}.vibe`
   const directory = path.dirname(out)
@@ -148,15 +157,17 @@ effect function runCommand(parsed: Parsed) {
   if (input === undefined) throw new UsageError({ message: "run needs a .tweet file." })
   const fs = try FileSystem.FileSystem
   const source = try fs.readFileString(input)
-  const runtime = flagString(parsed, "runtime") ?? "fucorytweetlang"
+  const runtime = (try flagOptionalString(parsed, "runtime")) ?? "fucorytweetlang"
   const lowered = try lower(source, { runtime })
   const name = baseName(input)
   const buildDirectory = ".fucory/build"
   try fs.makeDirectory(buildDirectory, { recursive: true })
   const program = `${buildDirectory}/${name}.vibe`
   try fs.writeFileString(program, lowered.code)
-  const only = flagString(parsed, "only")
-  const store = flagString(parsed, "store")
+  const only = try flagOptionalString(parsed, "only")
+  const store = try flagOptionalString(parsed, "store")
+  const workspace = try flagOptionalString(parsed, "workspace")
+  const corpus = try flagOptionalString(parsed, "corpus")
   const options = [
     ...(only === undefined ? [] : [`only: ${try Effect.try(() => JSON.stringify(only))}`]),
     ...(flagBoolean(parsed, "schedule") ? ["schedule: true"] : []),
@@ -165,6 +176,8 @@ effect function runCommand(parsed: Parsed) {
   const liveOptions = [
     `dryRun: ${flagBoolean(parsed, "live") ? "false" : "true"}`,
     ...(store === undefined ? [] : [`storePath: ${try Effect.try(() => JSON.stringify(store))}`]),
+    ...(workspace === undefined ? [] : [`workspacePath: ${try Effect.try(() => JSON.stringify(workspace))}`]),
+    ...(corpus === undefined ? [] : [`corpusPath: ${try Effect.try(() => JSON.stringify(corpus))}`]),
   ]
   const runtimeImport = try Effect.try(() => JSON.stringify(runtime))
   const programImport = try Effect.try(() => JSON.stringify(`./${name}.vibe`))
@@ -186,7 +199,9 @@ effect function runCommand(parsed: Parsed) {
   const projectPath = `${buildDirectory}/tsconfig.json`
   try fs.writeFileString(projectPath, BUILD_TSCONFIG)
   const path = try Path.Path
-  try Console.log(`${input} -> ${program}; running ${driver}`)
+  if (!flagBoolean(parsed, "json")) {
+    try Console.log(`${input} -> ${program}; running ${driver}`)
+  }
   const vibe = try Effect.try({
     try: () => vibeBinary(),
     catch: () =>
@@ -199,37 +214,39 @@ effect function runCommand(parsed: Parsed) {
 effect function draftCommand(parsed: Parsed) {
   const text = parsed.positionals.join(" ").trim()
   if (text === "") throw new UsageError({ message: "draft needs the shower thought as its argument." })
-  const voice: Voice = try readVoice(flagString(parsed, "voice"))
+  const voice: Voice = try readVoice(try flagOptionalString(parsed, "voice"))
   const workspace = try (try WorkspaceStore).load()
-  const threadPosts = try optionalNumber(parsed, "thread")
-  if (threadPosts !== undefined && (!Number.isInteger(threadPosts) || threadPosts < 2)) {
-    throw new UsageError({ message: "--thread must be an integer >= 2." })
+  const threadPosts = try flagPositiveInt(parsed, "thread")
+  const isLong = flagBoolean(parsed, "long")
+  if (threadPosts !== undefined && isLong) {
+    throw new FlagError({ flag: "long", reason: "cannot combine --thread and --long." })
   }
-  const format: Format = threadPosts !== undefined ? "thread" : flagBoolean(parsed, "long") ? "long" : "single"
+  const format: Format = threadPosts !== undefined ? "thread" : isLong ? "long" : "single"
+  if (parsed.flags.has("search")) {
+    try flagOptionalString(parsed, "search")
+  }
   const rawSearch = flagList(parsed, "search")
   const search: Array<SearchSource> = []
   for (const source of rawSearch) {
     if (source !== "x" && source !== "web") {
-      throw new UsageError({ message: "--search takes x and/or web." })
+      throw new FlagError({ flag: "search", reason: `expected x or web, got ${source}.` })
     }
-    search.push(source)
+    if (!search.includes(source)) search.push(source)
   }
-  const max = (try optionalNumber(parsed, "max")) ?? (format === "long" ? 25000 : 280)
-  if (!Number.isInteger(max) || max < 1) throw new UsageError({ message: "--max must be a positive integer." })
-  const variants = (try optionalNumber(parsed, "variants")) ?? 6
-  if (!Number.isInteger(variants) || variants < 1) {
-    throw new UsageError({ message: "--variants must be a positive integer." })
-  }
-  const context = flagString(parsed, "context")
+  const context = parsed.flags.has("context")
+    ? (flagString(parsed, "context") ?? (try flagOptionalString(parsed, "context")))
+    : undefined
+  const max = (try flagPositiveInt(parsed, "max")) ?? (format === "long" ? 25000 : 280)
+  const variants = (try flagPositiveInt(parsed, "variants")) ?? 6
   const spec: TweetSpec = {
-    name: flagString(parsed, "name") ?? "Draft",
+    name: (try flagOptionalString(parsed, "name")) ?? "Draft",
     thought: context === undefined ? { name: "Draft", text } : { name: "Draft", text, context },
     voice,
     format,
     max,
     variants,
     rubric: DEFAULT_RUBRIC,
-    model: flagString(parsed, "model") ?? DEFAULT_MODEL,
+    model: (try flagOptionalString(parsed, "model")) ?? DEFAULT_MODEL,
     search,
     ...(threadPosts === undefined ? {} : { posts: threadPosts }),
   }
@@ -245,10 +262,7 @@ effect function draftCommand(parsed: Parsed) {
 effect function lintCommand(parsed: Parsed) {
   const text = parsed.positionals.join("\n\n")
   if (text.trim() === "") throw new UsageError({ message: "lint needs the text as its argument." })
-  const max = try optionalNumber(parsed, "max")
-  if (max !== undefined && (!Number.isInteger(max) || max < 1)) {
-    throw new UsageError({ message: "--max must be a positive integer." })
-  }
+  const max = try flagPositiveInt(parsed, "max")
   const report = lintText(text, {
     ...(max === undefined ? {} : { max }),
     allowLinks: flagBoolean(parsed, "allow-links"),
@@ -262,7 +276,7 @@ effect function scheduleCommand(parsed: Parsed) {
   const store = try ScheduleStore
   switch (action) {
     case "add": {
-      const at = flagString(parsed, "at")
+      const at = try flagOptionalString(parsed, "at")
       const posts = parsed.positionals.slice(1)
       if (at === undefined || posts.length === 0) {
         throw new UsageError({ message: "schedule add needs --at and at least one post." })
@@ -273,11 +287,12 @@ effect function scheduleCommand(parsed: Parsed) {
         try Console.log(formatReport(report))
         throw new UsageError({ message: "The post fails the linter. Fix it, or pass --force." })
       }
-      const id = try nextId(flagString(parsed, "name") ?? "manual")
+      const specName = (try flagOptionalString(parsed, "name")) ?? "manual"
+      const id = try nextId(specName)
       const now = try Clock.currentTimeMillis
       const post = try enqueue({
         id,
-        spec: flagString(parsed, "name") ?? "manual",
+        spec: specName,
         posts,
         at: toIso(instant),
         status: "pending",
@@ -290,12 +305,19 @@ effect function scheduleCommand(parsed: Parsed) {
     case "cancel": {
       const id = parsed.positionals[1]
       if (id === undefined) throw new UsageError({ message: "schedule cancel needs an id." })
+      const claimed = try store.tryClaim(id)
+      if (claimed !== undefined) {
+        try Effect.ensuring(update({ ...claimed, status: "cancelled" }), store.releaseClaim(id))
+        try Console.log(`cancelled ${id}`)
+        return 0
+      }
       const all = try store.all()
       const found = all.find((post) => post.id === id)
       if (found === undefined) throw new UsageError({ message: `No scheduled post ${id}.` })
-      try update({ ...found, status: "cancelled" })
-      try Console.log(`cancelled ${id}`)
-      return 0
+      if (found.status !== "pending") {
+        throw new UsageError({ message: `Scheduled post ${id} is already ${found.status}.` })
+      }
+      throw new UsageError({ message: `Scheduled post ${id} is currently being published.` })
     }
     case "list": {
       const all = try store.all()
@@ -344,7 +366,7 @@ effect function readArchiveSource(input: string) {
     const candidate = (try fs.exists(direct)) ? direct : flat
     return try fs.readFileString(candidate)
   }
-  if (resolved.endsWith(".zip")) {
+  if (resolved.toLowerCase().endsWith(".zip")) {
     return try scoped(effect {
       const spawner = try ChildProcessSpawner.ChildProcessSpawner
       // Pipe directly from the zip without extracting to disk (avoids Zip Slip / symlink attacks).
@@ -368,9 +390,10 @@ effect function tweetsCommand(parsed: Parsed) {
       const text = try readArchiveSource(input)
       const posts = try parseArchive(text)
       const now = try Clock.currentTimeMillis
-      const handle = flagString(parsed, "handle")
+      const rawHandle = try flagOptionalString(parsed, "handle")
+      const cleanHandle = rawHandle === undefined ? undefined : rawHandle.trim().replace(/^@+/, "")
       try corpusStore.save({
-        ...(handle === undefined ? {} : { handle: handle.replace(/^@/, "") }),
+        ...(cleanHandle === undefined || cleanHandle === "" ? {} : { handle: cleanHandle }),
         source: "archive",
         importedAt: toIso(now),
         posts,
@@ -382,10 +405,7 @@ effect function tweetsCommand(parsed: Parsed) {
       return 0
     }
     case "pull": {
-      const limit = (try optionalNumber(parsed, "limit")) ?? 1000
-      if (!Number.isInteger(limit) || limit < 1) {
-        throw new UsageError({ message: "--limit must be a positive integer." })
-      }
+      const limit = (try flagPositiveInt(parsed, "limit")) ?? 1000
       const pulled = try pullOwnPosts(limit)
       const now = try Clock.currentTimeMillis
       try corpusStore.save({ handle: pulled.handle, source: "api", importedAt: toIso(now), posts: pulled.posts })
@@ -425,25 +445,25 @@ effect function voiceCommand(parsed: Parsed) {
   switch (action) {
     case "derive": {
       const corpus = try (try CorpusStore).load()
-      const name = flagString(parsed, "name") ?? workspace.voice.name
+      const name = (try flagOptionalString(parsed, "name")) ?? workspace.voice.name
       const base = {
         ...workspace.voice,
         name,
-        ...(corpus.handle === undefined ? {} : { handle: `@${corpus.handle}` }),
+        ...(corpus.handle === undefined ? {} : { handle: `@${corpus.handle.replace(/^@+/, "")}` }),
       }
-      const examples = try optionalNumber(parsed, "examples")
-      if (examples !== undefined && (!Number.isInteger(examples) || examples < 1)) {
-        throw new UsageError({ message: "--examples must be a positive integer." })
-      }
+      const examples = try flagPositiveInt(parsed, "examples")
       const voice = try deriveVoice(base, corpus.posts, {
         ...(examples === undefined ? {} : { examples }),
         model: workspace.settings.model,
       })
       try updateWorkspace((current) => ({ ...current, voice }))
       const text = try Effect.try(() => JSON.stringify(voice, null, 2))
-      const out = flagString(parsed, "out")
+      const out = try flagOptionalString(parsed, "out")
       if (out !== undefined) {
-        try (try FileSystem.FileSystem).writeFileString(out, `${text}\n`)
+        const fs = try FileSystem.FileSystem
+        const path = try Path.Path
+        try fs.makeDirectory(path.dirname(out), { recursive: true })
+        try fs.writeFileString(out, `${text}\n`)
         try Console.log(`wrote ${out}`)
       }
       try Console.log(text)
@@ -459,16 +479,14 @@ effect function voiceCommand(parsed: Parsed) {
 }
 
 effect function deckCommand(parsed: Parsed) {
-  const port = (try optionalNumber(parsed, "port")) ?? 4040
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new UsageError({ message: "--port must be an integer between 0 and 65535." })
-  }
-  const host = flagString(parsed, "host") ?? "127.0.0.1"
+  const host = (try flagOptionalString(parsed, "host")) ?? "127.0.0.1"
+  const port = (try flagPort(parsed, "port")) ?? 4040
   const fs = try FileSystem.FileSystem
   const html = try fs.readFileString(`${packageRoot()}/src/deck/deck.html`)
-  const server = ExperimentalNodeHttpServer.layer({ port, host })
+  const server = ExperimentalNodeHttpServer.layer({ host, port })
+  const displayHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
   try Console.log(
-    `deck at http://${host}:${port} (${
+    `deck at http://${displayHost}:${port} (${
       flagBoolean(parsed, "live") ? "live: posting is real" : "dry run: nothing is posted"
     }). ctrl-c to stop.`,
   )
@@ -477,15 +495,15 @@ effect function deckCommand(parsed: Parsed) {
 }
 
 effect function daemonCommand(parsed: Parsed) {
-  const every = (try optionalNumber(parsed, "every")) ?? 60
-  if (!Number.isFinite(every) || every <= 0) {
-    throw new UsageError({ message: "--every must be a positive number of seconds." })
-  }
+  const every = (try flagPositiveNumber(parsed, "every")) ?? 60
   try Console.log(
     `checking the schedule every ${every}s (${flagBoolean(parsed, "live") ? "live" : "dry run"}). ctrl-c to stop.`,
   )
   while (true) {
-    try publishDue()
+    publishDue() catch effect (error) => {
+      try Console.error(`daemon tick failed: ${describeError(error)}`)
+      return 1
+    }
     try sleep(Duration.seconds(every))
   }
 }
@@ -553,16 +571,31 @@ effect function dispatch(parsed: Parsed) {
   }
 }
 
-export effect function main() {
-  const parsed = parseArgs(argv(), BOOLEAN_FLAGS)
+effect function runCli(parsed: Parsed) {
+  const isLive = flagBoolean(parsed, "live")
+  const isDryRun = flagBoolean(parsed, "dry-run")
+  if (isLive && isDryRun) {
+    throw new FlagError({ flag: "live", reason: "cannot combine --live and --dry-run." })
+  }
   const envStore = Config.withDefault(Config.String("FUCORY_STORE"), "") catch () => ""
-  const storePath = flagString(parsed, "store") ?? (envStore === "" ? undefined : envStore)
+  const storePath = (try flagOptionalString(parsed, "store")) ?? (envStore === "" ? undefined : envStore)
+  const workspacePath = try flagOptionalString(parsed, "workspace")
+  const corpusPath = try flagOptionalString(parsed, "corpus")
   const layer = live({
-    dryRun: !flagBoolean(parsed, "live"),
+    dryRun: !isLive,
     ...(storePath === undefined ? {} : { storePath }),
+    ...(workspacePath === undefined ? {} : { workspacePath }),
+    ...(corpusPath === undefined ? {} : { corpusPath }),
   })
-  const code = Effect.provide(dispatch(parsed), layer) catch effect (error) => {
-    if (error instanceof UsageError) {
+  provide layer {
+    return try dispatch(parsed)
+  }
+}
+
+effect function main() {
+  const parsed = parseArgs(argv())
+  const code = runCli(parsed) catch effect (error) => {
+    if (error instanceof UsageError || error instanceof FlagError) {
       try Console.error(error.message)
       return 64
     }

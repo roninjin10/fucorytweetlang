@@ -3,16 +3,17 @@
 // Every route is an Effect over the runtime services, so the same handlers run
 // against memory stores and a scripted model in tests.
 
+import * as ByteSize from "effect/ByteSize"
 import { compose } from "../runtime/Compose.vibe"
-import { byEngagement, parseArchive, stats, topExamples, voiceWithExamples } from "../runtime/Corpus.vibe"
-import { deriveVoice } from "../runtime/Derive.vibe"
+import { ArchiveError, byEngagement, parseArchive, stats, topExamples, voiceWithExamples } from "../runtime/Corpus.vibe"
+import { DeriveError, deriveVoice } from "../runtime/Derive.vibe"
 import { lint } from "../runtime/Lint.vibe"
 import type { ScheduledPost, TweetSpec } from "../runtime/Model.vibe"
 import { Voice as VoiceSchema } from "../runtime/Model.vibe"
 import { DEFAULT_PROMPTS, PromptSet as PromptSetSchema } from "../runtime/Prompts.vibe"
 import { publishDue } from "../runtime/Publish.vibe"
 import { pullOwnPosts } from "../runtime/Pull.vibe"
-import { parseInstant, toIso } from "../runtime/Schedule.vibe"
+import { BadInstant, parseInstant, toIso } from "../runtime/Schedule.vibe"
 import { enqueue, nextId, ScheduleStore, update } from "../runtime/Store.vibe"
 import {
   CorpusStore,
@@ -24,7 +25,10 @@ import {
   type Workspace,
   WorkspaceStore,
 } from "../runtime/Workspace.vibe"
-import { Poster } from "../runtime/X.vibe"
+import { Poster, PostError } from "../runtime/X.vibe"
+
+export const DEFAULT_MAX_BODY_BYTES = 1_048_576
+export const ARCHIVE_MAX_BODY_BYTES = 50 * 1024 * 1024
 
 export error DeckError {
   status: number
@@ -33,6 +37,8 @@ export error DeckError {
     return this.reason
   }
 }
+
+const postingDrafts = new Set<string>()
 
 function describeFailure(error: unknown): string {
   if (typeof error === "object" && error !== null) {
@@ -46,26 +52,130 @@ function describeFailure(error: unknown): string {
   return String(error)
 }
 
-const LOCAL_ORIGIN = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i
+function isLoopbackHostname(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]"
+}
 
-// Rejects cross-origin browser requests to mutating endpoints (CSRF protection).
-effect function checkOrigin() {
-  const request = try HttpServerRequest.HttpServerRequest
-  if (request.method === "GET" || request.method === "HEAD") return
-  const origin = request.headers["origin"]
-  if (typeof origin === "string" && origin !== "" && !LOCAL_ORIGIN.test(origin)) {
-    throw new DeckError({ status: 403, reason: `Cross-origin request from ${origin} is not allowed.` })
+function parseLoopbackHost(host: string): URL | undefined {
+  try {
+    const parsed = new URL(`http://${host}`)
+    if (!isLoopbackHostname(parsed.hostname)) return undefined
+    if (
+      parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "" || parsed.username !== ""
+      || parsed.password !== ""
+    ) {
+      return undefined
+    }
+    return parsed
+  } catch {
+    return undefined
   }
+}
+
+function isAllowedOrigin(origin: string, host: string | undefined): boolean {
+  try {
+    const url = new URL(origin)
+    if (url.protocol !== "http:") return false
+    if (!isLoopbackHostname(url.hostname)) return false
+    if (url.username !== "" || url.password !== "") return false
+    if (host !== undefined && host !== "") {
+      const parsedHost = parseLoopbackHost(host)
+      if (parsedHost === undefined || url.host !== parsedHost.host) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+effect function verifyHost() {
+  const request = try HttpServerRequest.HttpServerRequest
+  const host = request.headers["host"]
+  if (host !== undefined && host !== "" && parseLoopbackHost(host) === undefined) {
+    throw new DeckError({ status: 403, reason: "Host not allowed." })
+  }
+}
+
+effect function verifyCsrf() {
+  try verifyHost()
+  const request = try HttpServerRequest.HttpServerRequest
+  const method = request.method.toUpperCase()
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return
+  const headers = request.headers
+  if (headers["sec-fetch-site"] === "cross-site") {
+    throw new DeckError({ status: 403, reason: "Cross-site requests are not allowed." })
+  }
+  const origin = headers["origin"]
+  const host = headers["host"]
+  if (origin !== undefined) {
+    if (!isAllowedOrigin(origin, host)) {
+      throw new DeckError({ status: 403, reason: "Origin not allowed." })
+    }
+    return
+  }
+  if (headers["x-fucory-deck"] !== "1") {
+    throw new DeckError({ status: 403, reason: "Missing X-Fucory-Deck header or valid Origin." })
+  }
+}
+
+effect function readJsonBody<A>(schema: Schema.Codec<A>, maxBytes: number = DEFAULT_MAX_BODY_BYTES) {
+  const request = try HttpServerRequest.HttpServerRequest
+  const contentLength = request.headers["content-length"]
+  if (contentLength !== undefined && contentLength.trim() !== "") {
+    const declared = Number(contentLength)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new DeckError({ status: 413, reason: `Request body exceeds ${maxBytes} bytes.` })
+    }
+  }
+  const limit = ByteSize.bytes(try Effect.try(() => BigInt(maxBytes)))
+  let raw = ""
+  provide HttpServerRequest.MaxBodySize = limit {
+    raw = try request.text
+  }
+  const actualBytes = new TextEncoder().encode(raw).byteLength
+  if (actualBytes > maxBytes) {
+    throw new DeckError({ status: 413, reason: `Request body exceeds ${maxBytes} bytes.` })
+  }
+  const parsed = try Effect.try({
+    try: () => JSON.parse(raw) as unknown,
+    catch: () => new DeckError({ status: 400, reason: "Invalid JSON body." }),
+  })
+  return try Schema.decodeUnknownEffect(schema)(parsed)
+}
+
+function statusForError(error: unknown): number {
+  if (error instanceof DeckError) return error.status
+  if (error instanceof Schema.SchemaError) return 400
+  if (error instanceof BadInstant) return 400
+  if (error instanceof ArchiveError) return 400
+  if (error instanceof DeriveError) return 409
+  if (typeof error === "object" && error !== null) {
+    const record = error as Record<string, unknown>
+    const tag = record["_tag"]
+    if (tag === "HttpServerError") {
+      const reason = record["reason"]
+      if (typeof reason === "object" && reason !== null) {
+        const reasonRecord = reason as Record<string, unknown>
+        const reasonTag = reasonRecord["_tag"]
+        const reasonDetail = reasonRecord["reason"]
+        if (reasonDetail === "MaxBodySize" || reasonTag === "MaxBodySize") return 413
+        if (reasonTag === "RequestParseError") return 400
+        if (reasonTag === "RouteNotFound") return 404
+      }
+    }
+    if (tag === "RequestParseError" || tag === "HttpBodyError") return 400
+  }
+  return 500
 }
 
 // Runs a handler and turns any failure into a JSON error response.
 effect function reply<A, E, R>(program: A!E!R) {
   return effect {
-    try checkOrigin()
+    try verifyCsrf()
     const value = try program
     return try HttpServerResponse.json(value)
   } catch effect (error) => {
-    const status = error instanceof DeckError ? error.status : error instanceof Schema.SchemaError ? 400 : 500
+    const status = statusForError(error)
     return try HttpServerResponse.json({ error: describeFailure(error) }, { status })
   }
 }
@@ -151,6 +261,9 @@ export function specFor(
 }
 
 effect function composeThought(body: ComposeBody) {
+  if (body.variants !== undefined && (body.variants < 1 || body.variants > 50)) {
+    throw new DeckError({ status: 400, reason: "variants must be between 1 and 50." })
+  }
   const workspace = try (try WorkspaceStore).load()
   const thought = workspace.thoughts.find((entry) => entry.id === body.thoughtId)
   if (thought === undefined) throw new DeckError({ status: 404, reason: `No thought ${body.thoughtId}.` })
@@ -159,7 +272,14 @@ effect function composeThought(body: ComposeBody) {
   const result = try compose(spec, { prompts: workspace.prompts })
   const id = try freshId("draft")
   const now = try Clock.currentTimeMillis
-  const record: DraftRecord = { id, thoughtId: thought.id, createdAt: toIso(now), status: "candidate", result }
+  const record: DraftRecord = {
+    id,
+    thoughtId: thought.id,
+    createdAt: toIso(now),
+    status: "candidate",
+    result,
+    format: spec.format,
+  }
   try updateWorkspace((current) => ({ ...current, drafts: [record, ...current.drafts] }))
   return record
 }
@@ -171,12 +291,18 @@ effect function draftById(id: string) {
   return draft
 }
 
-effect function setDraft(next: DraftRecord) {
+effect function updateDraft(id: string, change: (draft: DraftRecord) => DraftRecord) {
+  let updated: DraftRecord | undefined
   try updateWorkspace((current) => ({
     ...current,
-    drafts: current.drafts.map((draft) => (draft.id === next.id ? next : draft)),
+    drafts: current.drafts.map((draft) => {
+      if (draft.id !== id) return draft
+      updated = change(draft)
+      return updated
+    }),
   }))
-  return next
+  if (updated === undefined) throw new DeckError({ status: 404, reason: `No draft ${id}.` })
+  return updated
 }
 
 // Replaces a draft's text by hand and re-lints it; the scorecard is dropped
@@ -189,26 +315,45 @@ effect function editDraft(id: string, posts: ReadonlyArray<string>) {
   const workspace = try (try WorkspaceStore).load()
   const best = draft.result.best
   if (best === undefined) throw new DeckError({ status: 409, reason: "This draft has no text to edit." })
-  const report = lint(posts, { max: workspace.settings.max, voice: workspace.voice })
+  const isLong = draft.format === "long" || (draft.format === undefined && workspace.settings.format === "long")
+  const max = isLong ? Math.max(workspace.settings.max, 25000) : workspace.settings.max
+  const report = lint(posts, { max, voice: workspace.voice })
   const candidate = { draft: { angle: best.draft.angle, posts }, lint: report }
-  return try setDraft({
-    ...draft,
+  return try updateDraft(id, (current) => ({
+    ...current,
     result: {
-      ...draft.result,
+      ...current.result,
       best: candidate,
       passed: report.ok,
       failures: [],
-      candidates: [candidate, ...draft.result.candidates],
+      candidates: [candidate, ...current.result.candidates],
     },
-  })
+  }))
 }
 
 effect function scheduleDraft(id: string, at: string) {
   const draft = try draftById(id)
+  if (draft.status === "posted") throw new DeckError({ status: 409, reason: "This draft has already been posted." })
   const best = draft.result.best
   if (best === undefined) throw new DeckError({ status: 409, reason: "This draft has nothing to schedule." })
   if (!best.lint.ok) throw new DeckError({ status: 409, reason: "The draft fails the linter. Edit it first." })
   const instant = try parseInstant(at)
+  const store = try ScheduleStore
+  if (draft.scheduledId !== undefined) {
+    const previousId = draft.scheduledId
+    const claimedPrev = try store.tryClaim(previousId)
+    if (claimedPrev !== undefined) {
+      try Effect.ensuring(update({ ...claimedPrev, status: "cancelled" }), store.releaseClaim(previousId))
+    } else {
+      const existing = (try store.all()).find((entry) => entry.id === previousId)
+      if (existing !== undefined && existing.status === "posted") {
+        throw new DeckError({ status: 409, reason: "This draft was already posted on schedule." })
+      }
+      if (existing !== undefined && existing.status === "pending") {
+        throw new DeckError({ status: 409, reason: "This draft is currently being published." })
+      }
+    }
+  }
   const scheduledId = try nextId(draft.thoughtId)
   const now = try Clock.currentTimeMillis
   const post: ScheduledPost = {
@@ -221,26 +366,76 @@ effect function scheduleDraft(id: string, at: string) {
     postedIds: [],
   }
   try enqueue(post)
-  try setDraft({ ...draft, status: "scheduled", scheduledId })
+  try updateDraft(id, (current) => ({ ...current, status: "scheduled", scheduledId }))
   return post
 }
 
 effect function postDraftNow(id: string) {
-  const draft = try draftById(id)
-  const best = draft.result.best
-  if (best === undefined) throw new DeckError({ status: 409, reason: "This draft has nothing to post." })
-  if (!best.lint.ok) throw new DeckError({ status: 409, reason: "The draft fails the linter. Edit it first." })
-  const posted = try (try Poster).post(best.draft.posts)
-  try setDraft({ ...draft, status: "posted" })
-  return posted
+  const acquired = try Effect.sync(() => {
+    if (postingDrafts.has(id)) return false
+    postingDrafts.add(id)
+    return true
+  })
+  if (!acquired) throw new DeckError({ status: 409, reason: "This draft is currently being published." })
+  return try Effect.ensuring(
+    effect {
+      const draft = try draftById(id)
+      if (draft.status === "posted") {
+        throw new DeckError({ status: 409, reason: "This draft has already been posted." })
+      }
+      const best = draft.result.best
+      if (best === undefined) throw new DeckError({ status: 409, reason: "This draft has nothing to post." })
+      if (!best.lint.ok) throw new DeckError({ status: 409, reason: "The draft fails the linter. Edit it first." })
+      const store = try ScheduleStore
+      let claimed: ScheduledPost | undefined
+      if (draft.scheduledId !== undefined) {
+        const existing = (try store.all()).find((entry) => entry.id === draft.scheduledId)
+        if (existing !== undefined && existing.status === "posted") {
+          throw new DeckError({ status: 409, reason: "This draft was already posted on schedule." })
+        }
+        if (existing !== undefined && existing.status === "pending") {
+          claimed = try store.tryClaim(existing.id)
+          if (claimed === undefined) {
+            throw new DeckError({ status: 409, reason: "This draft is currently being published." })
+          }
+        }
+      }
+      const runPost = effect {
+        const outcome = try exit((try Poster).post(best.draft.posts))
+        if (Exit.isSuccess(outcome)) {
+          const posted = outcome.value
+          if (claimed !== undefined) {
+            try update({ ...claimed, status: "posted", postedIds: posted.ids })
+          }
+          try updateDraft(id, (current) => ({ ...current, status: "posted" }))
+          return posted
+        }
+        if (Cause.hasInterruptsOnly(outcome.cause)) {
+          return try Effect.failCause(outcome.cause)
+        }
+        const failure = Cause.squash(outcome.cause)
+        if (claimed !== undefined) {
+          const partialIds = failure instanceof PostError && failure.postedIds !== undefined
+            ? failure.postedIds
+            : claimed.postedIds
+          try update({ ...claimed, status: "failed", postedIds: partialIds, error: describeFailure(failure) })
+        }
+        return try Effect.failCause(outcome.cause)
+      }
+      return claimed === undefined ? try runPost : try Effect.ensuring(runPost, store.releaseClaim(claimed.id))
+    },
+    Effect.sync(() => {
+      postingDrafts.delete(id)
+    }),
+  )
 }
 
 effect function importArchive(body: ImportBody) {
   const posts = try parseArchive(body.text)
   const now = try Clock.currentTimeMillis
-  const handle = body.handle?.trim().replace(/^@/, "")
+  const cleanHandle = body.handle === undefined ? undefined : body.handle.trim().replace(/^@+/, "")
   const corpus = {
-    ...(handle === undefined || handle === "" ? {} : { handle }),
+    ...(cleanHandle === undefined || cleanHandle === "" ? {} : { handle: cleanHandle }),
     source: "archive" as const,
     importedAt: toIso(now),
     posts,
@@ -261,7 +456,7 @@ effect function derive() {
   const corpus = try (try CorpusStore).load()
   const base = corpus.handle === undefined
     ? workspace.voice
-    : { ...workspace.voice, handle: `@${corpus.handle.replace(/^@/, "")}` }
+    : { ...workspace.voice, handle: `@${corpus.handle.replace(/^@+/, "")}` }
   const voice = try deriveVoice(base, corpus.posts, { model: workspace.settings.model })
   try updateWorkspace((current) => ({ ...current, voice }))
   return voice
@@ -269,9 +464,16 @@ effect function derive() {
 
 effect function cancelScheduled(id: string) {
   const store = try ScheduleStore
+  const claimed = try store.tryClaim(id)
+  if (claimed !== undefined) {
+    return try Effect.ensuring(update({ ...claimed, status: "cancelled" }), store.releaseClaim(id))
+  }
   const found = (try store.all()).find((post) => post.id === id)
   if (found === undefined) throw new DeckError({ status: 404, reason: `No scheduled post ${id}.` })
-  return try update({ ...found, status: "cancelled" })
+  if (found.status !== "pending") {
+    throw new DeckError({ status: 409, reason: `Scheduled post ${id} is already ${found.status}.` })
+  }
+  throw new DeckError({ status: 409, reason: `Scheduled post ${id} is currently being published.` })
 }
 
 effect function pathId() {
@@ -285,7 +487,9 @@ export const Routes = Layer.mergeAll(
     "PUT",
     "/api/voice",
     reply(effect {
-      const voice = try HttpServerRequest.schemaBodyJson(VoiceSchema)
+      const voice = try readJsonBody(VoiceSchema)
+      if (voice.name.trim() === "") throw new DeckError({ status: 400, reason: "voice name cannot be empty." })
+      if (voice.about.trim() === "") throw new DeckError({ status: 400, reason: "voice about cannot be empty." })
       return (try updateWorkspace((current) => ({ ...current, voice }))).voice
     }),
   ),
@@ -293,7 +497,10 @@ export const Routes = Layer.mergeAll(
     "PUT",
     "/api/prompts",
     reply(effect {
-      const prompts = try HttpServerRequest.schemaBodyJson(PromptSetSchema)
+      const prompts = try readJsonBody(PromptSetSchema)
+      if (prompts.draft.trim() === "" || prompts.judge.trim() === "" || prompts.humanize.trim() === "") {
+        throw new DeckError({ status: 400, reason: "prompt templates cannot be empty." })
+      }
       return (try updateWorkspace((current) => ({ ...current, prompts }))).prompts
     }),
   ),
@@ -308,7 +515,25 @@ export const Routes = Layer.mergeAll(
     "PUT",
     "/api/settings",
     reply(effect {
-      const settings = try HttpServerRequest.schemaBodyJson(DeckSettingsSchema)
+      const settings = try readJsonBody(DeckSettingsSchema)
+      if (settings.model.trim() === "") throw new DeckError({ status: 400, reason: "model cannot be empty." })
+      if (settings.variants < 1 || settings.variants > 50) {
+        throw new DeckError({ status: 400, reason: "variants must be between 1 and 50." })
+      }
+      if (settings.max < 1 || settings.max > 25000) {
+        throw new DeckError({ status: 400, reason: "max must be between 1 and 25000." })
+      }
+      if (settings.posts < 1 || settings.posts > 25) {
+        throw new DeckError({ status: 400, reason: "posts must be between 1 and 25." })
+      }
+      if (settings.rubric.gates.length === 0) {
+        throw new DeckError({ status: 400, reason: "rubric must have at least one gate." })
+      }
+      for (const gate of settings.rubric.gates) {
+        if (!Number.isFinite(gate.value) || gate.value < 1 || gate.value > 5) {
+          throw new DeckError({ status: 400, reason: `rubric gate ${gate.dimension} must be between 1 and 5.` })
+        }
+      }
       return (try updateWorkspace((current) => ({ ...current, settings }))).settings
     }),
   ),
@@ -316,7 +541,7 @@ export const Routes = Layer.mergeAll(
     "POST",
     "/api/thoughts",
     reply(effect {
-      const body = try HttpServerRequest.schemaBodyJson(ThoughtBody)
+      const body = try readJsonBody(ThoughtBody)
       if (body.text.trim() === "") throw new DeckError({ status: 400, reason: "A thought needs text." })
       const id = try freshId("thought")
       const now = try Clock.currentTimeMillis
@@ -343,7 +568,7 @@ export const Routes = Layer.mergeAll(
     "POST",
     "/api/compose",
     reply(effect {
-      const body = try HttpServerRequest.schemaBodyJson(ComposeBody)
+      const body = try readJsonBody(ComposeBody)
       return try composeThought(body)
     }),
   ),
@@ -352,7 +577,7 @@ export const Routes = Layer.mergeAll(
     "/api/drafts/:id/text",
     reply(effect {
       const id = try pathId()
-      const body = try HttpServerRequest.schemaBodyJson(PostsBody)
+      const body = try readJsonBody(PostsBody)
       return try editDraft(id, body.posts)
     }),
   ),
@@ -361,7 +586,7 @@ export const Routes = Layer.mergeAll(
     "/api/drafts/:id/schedule",
     reply(effect {
       const id = try pathId()
-      const body = try HttpServerRequest.schemaBodyJson(ScheduleBody)
+      const body = try readJsonBody(ScheduleBody)
       return try scheduleDraft(id, body.at)
     }),
   ),
@@ -378,17 +603,19 @@ export const Routes = Layer.mergeAll(
     "/api/drafts/:id/discard",
     reply(effect {
       const id = try pathId()
-      const draft = try draftById(id)
-      return try setDraft({ ...draft, status: "discarded" })
+      return try updateDraft(id, (current) => ({ ...current, status: "discarded" }))
     }),
   ),
   HttpRouter.add(
     "POST",
     "/api/lint",
     reply(effect {
-      const body = try HttpServerRequest.schemaBodyJson(PostsBody)
+      const body = try readJsonBody(PostsBody)
       const workspace = try (try WorkspaceStore).load()
-      return lint(body.posts, { max: workspace.settings.max, voice: workspace.voice })
+      const max = workspace.settings.format === "long"
+        ? Math.max(workspace.settings.max, 25000)
+        : workspace.settings.max
+      return lint(body.posts, { max, voice: workspace.voice })
     }),
   ),
   HttpRouter.add(
@@ -404,7 +631,7 @@ export const Routes = Layer.mergeAll(
     "POST",
     "/api/corpus/import",
     reply(effect {
-      const body = try HttpServerRequest.schemaBodyJson(ImportBody)
+      const body = try readJsonBody(ImportBody, ARCHIVE_MAX_BODY_BYTES)
       return try importArchive(body)
     }),
   ),
@@ -422,7 +649,25 @@ export const Routes = Layer.mergeAll(
 
 // The page itself, read from disk so it can be edited without a rebuild.
 export function pageRoute(html: string) {
-  return HttpRouter.add("GET", "/", HttpServerResponse.text(html, { contentType: "text/html; charset=utf-8" }))
+  return HttpRouter.add(
+    "GET",
+    "/",
+    effect {
+      return effect {
+        try verifyHost()
+        return HttpServerResponse.text(html, {
+          contentType: "text/html; charset=utf-8",
+          headers: {
+            "x-frame-options": "DENY",
+            "x-content-type-options": "nosniff",
+          },
+        })
+      } catch effect (error) => {
+        const status = statusForError(error)
+        return try HttpServerResponse.json({ error: describeFailure(error) }, { status })
+      }
+    },
+  )
 }
 
 export function app(html: string) {

@@ -15,6 +15,11 @@ export error StoreError {
 export service ScheduleStore {
   all(): ReadonlyArray<ScheduledPost>!StoreError
   save(posts: ReadonlyArray<ScheduledPost>): void!StoreError
+  modify(
+    change: (posts: ReadonlyArray<ScheduledPost>) => ReadonlyArray<ScheduledPost>,
+  ): ReadonlyArray<ScheduledPost>!StoreError
+  tryClaim(id: string): (ScheduledPost | undefined)!StoreError
+  releaseClaim(id: string): void!never
 }
 
 export const DEFAULT_STORE_PATH = ".fucory/schedule.json"
@@ -27,7 +32,45 @@ function describeFailure(error: unknown): string {
     : String(error)
 }
 
-// A store backed by one JSON file. The directory is created on first save.
+effect function readPosts(fs: FileSystem.FileSystem, path: string) {
+  return effect {
+    const exists = try fs.exists(path)
+    if (!exists) return [] as ReadonlyArray<ScheduledPost>
+    const text = try fs.readFileString(path)
+    if (text.trim() === "") return [] as ReadonlyArray<ScheduledPost>
+    const raw = try Effect.try(() => JSON.parse(text))
+    return try Schema.decodeUnknownEffect(Posts)(raw)
+  } catch effect (error) => {
+    throw new StoreError({ path, reason: describeFailure(error) })
+  }
+}
+
+effect function writePosts(
+  fs: FileSystem.FileSystem,
+  directory: string,
+  path: string,
+  posts: ReadonlyArray<ScheduledPost>,
+) {
+  return effect {
+    try fs.makeDirectory(directory, { recursive: true })
+    const text = try Effect.try(() => JSON.stringify(posts, null, 2))
+    const millis = try Clock.currentTimeMillis
+    const noise = try Random.nextIntBetween(100000, 999999)
+    const temp = `${path}.${millis.toString(36)}.${noise.toString(36)}.tmp`
+    effect {
+      try fs.writeFileString(temp, `${text}\n`)
+      try fs.rename(temp, path)
+    } catch effect (error) => {
+      try Effect.ignore(fs.remove(temp))
+      throw error
+    }
+  } catch effect (error) => {
+    throw new StoreError({ path, reason: describeFailure(error) })
+  }
+}
+
+// A store backed by one JSON file. Mutations are serialized with a semaphore
+// and written atomically via temp file + rename.
 export function fileStore(path: string = DEFAULT_STORE_PATH) {
   return Layer.effect(
     ScheduleStore,
@@ -35,30 +78,36 @@ export function fileStore(path: string = DEFAULT_STORE_PATH) {
       const fs = try FileSystem.FileSystem
       const pathService = try Path.Path
       const directory = pathService.dirname(path)
+      const lock = try Semaphore.make(1)
+      const inFlight = new Set<string>()
       return {
         effect all() {
-          return effect {
-            const exists = try fs.exists(path)
-            if (!exists) return [] as ReadonlyArray<ScheduledPost>
-            const text = try fs.readFileString(path)
-            if (text.trim() === "") return [] as ReadonlyArray<ScheduledPost>
-            const raw = try Effect.try(() => JSON.parse(text))
-            return try Schema.decodeUnknownEffect(Posts)(raw)
-          } catch effect (error) => {
-            throw new StoreError({ path, reason: describeFailure(error) })
-          }
+          return try lock.withPermits(1)(readPosts(fs, path))
         },
         effect save(posts) {
-          return effect {
-            try fs.makeDirectory(directory, { recursive: true })
-            const text = try Effect.try(() => JSON.stringify(posts, null, 2))
-            const suffix = try Random.nextIntBetween(100000, 999999)
-            const tmp = `${path}.${suffix}.tmp`
-            try fs.writeFileString(tmp, `${text}\n`)
-            try fs.rename(tmp, path)
-          } catch effect (error) => {
-            throw new StoreError({ path, reason: describeFailure(error) })
-          }
+          try lock.withPermits(1)(writePosts(fs, directory, path, posts))
+        },
+        effect modify(change) {
+          return try lock.withPermits(1)(effect {
+            const next = change(try readPosts(fs, path))
+            try writePosts(fs, directory, path, next)
+            return next
+          })
+        },
+        effect tryClaim(id) {
+          return try lock.withPermits(1)(effect {
+            if (inFlight.has(id)) return undefined
+            const posts = try readPosts(fs, path)
+            const found = posts.find((post) => post.id === id)
+            if (found === undefined || found.status !== "pending") return undefined
+            inFlight.add(id)
+            return found
+          })
+        },
+        effect releaseClaim(id) {
+          try Effect.sync(() => {
+            inFlight.delete(id)
+          })
         },
       }
     },
@@ -69,6 +118,7 @@ export const memoryStore = Layer.effect(
   ScheduleStore,
   effect {
     const ref = try Ref.make<ReadonlyArray<ScheduledPost>>([])
+    const inFlight = new Set<string>()
     return {
       effect all() {
         return try Ref.get(ref)
@@ -76,28 +126,43 @@ export const memoryStore = Layer.effect(
       effect save(posts) {
         try Ref.set(ref, posts)
       },
+      effect modify(change) {
+        return try Ref.updateAndGet(ref, change)
+      },
+      effect tryClaim(id) {
+        return try Ref.modify(ref, (posts) => {
+          if (inFlight.has(id)) return [undefined, posts] as const
+          const found = posts.find((post) => post.id === id)
+          if (found === undefined || found.status !== "pending") return [undefined, posts] as const
+          inFlight.add(id)
+          return [found, posts] as const
+        })
+      },
+      effect releaseClaim(id) {
+        try Effect.sync(() => {
+          inFlight.delete(id)
+        })
+      },
     }
   },
 )
 
-// Appends one post and returns it.
+// Appends one post atomically and returns it.
 export effect function enqueue(post: ScheduledPost) {
   const store = try ScheduleStore
-  const posts = try store.all()
-  try store.save([...posts, post])
+  try store.modify((posts) => [...posts, post])
   return post
 }
 
 export effect function update(updated: ScheduledPost) {
   const store = try ScheduleStore
-  const posts = try store.all()
-  try store.save(posts.map((post) => (post.id === updated.id ? updated : post)))
+  try store.modify((posts) => posts.map((post) => (post.id === updated.id ? updated : post)))
   return updated
 }
 
 export effect function nextId(spec: string) {
   const millis = try Clock.currentTimeMillis
-  const noise = try Random.nextIntBetween(1000, 9999)
+  const noise = try Random.nextIntBetween(46656, 1679616)
   const slug = spec.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
-  return `${millis.toString(36)}${noise.toString(36)}-${slug === "" ? "post" : slug}`
+  return `${millis.toString(36)}-${slug === "" ? "post" : slug}-${noise.toString(36)}`
 }

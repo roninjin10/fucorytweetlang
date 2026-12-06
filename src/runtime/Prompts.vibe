@@ -21,8 +21,7 @@ export schema PromptSet {
 export function render(template: string, variables: Readonly<Record<string, string>>): string {
   return template.replace(
     /\{\{\s*(\w+)\s*\}\}/g,
-    (match: string, key: string) =>
-      Object.prototype.hasOwnProperty.call(variables, key) ? (variables[key] ?? match) : match,
+    (match: string, key: string) => (Object.hasOwn(variables, key) ? (variables[key] ?? match) : match),
   )
 }
 
@@ -174,11 +173,13 @@ export const JUDGE_SCHEMA = {
   properties: {
     scores: {
       type: "array",
+      minItems: DIMENSIONS.length,
+      maxItems: DIMENSIONS.length,
       items: {
         type: "object",
         properties: {
           dimension: { type: "string", enum: [...DIMENSIONS] },
-          score: { type: "number" },
+          score: { type: "number", minimum: 1, maximum: 5 },
           note: { type: "string" },
         },
         required: ["dimension", "score", "note"],
@@ -207,6 +208,7 @@ export function humanizeSystem(spec: TweetSpec, prompts: PromptSet = DEFAULT_PRO
     rules: bullet(CRAFT_RULES),
     limit: String(spec.max),
     format: draftFormat(spec),
+    banned: bannedBlock(),
   })
 }
 

@@ -112,7 +112,7 @@ Each form lowers to one typed constant: `voice` to `Voice`, `thought` to `Though
 ```sh
 fucorytweetlang compile <file.tweet> [--out <file.vibe>] [--runtime <module>]   # lower only
 fucorytweetlang run <file.tweet> [--only Name] [--schedule] [--json] [--runtime <module>] [--live]
-fucorytweetlang draft "<thought>" [--voice v.json] [--variants 6] [--max 280] [--thread 4] [--long] [--model grok-4.7] [--search x,web] [--context "..."] [--json]
+fucorytweetlang draft "<thought>" [--voice v.json] [--variants 6] [--max 280] [--thread 4] [--long] [--model grok-4.7] [--search x,web] [--context "..."] [--name Name] [--json]
 fucorytweetlang lint "<text>" [--max 280] [--allow-links]    # exit 1 on errors
 fucorytweetlang schedule add --at "<when>" [--name <name>] [--force] "<post>" ["<post 2>" ...]
 fucorytweetlang schedule list

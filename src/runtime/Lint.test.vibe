@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest"
 import { lint, lintText } from "./Lint.vibe"
+import { DEFAULT_VOICE } from "./Model.vibe"
 
 function rulesOf(text: string): ReadonlyArray<string> {
   return lintText(text).issues.map((issue) => issue.rule)
@@ -35,10 +36,78 @@ check("flags model vocabulary", () => {
   assert.ok(!rulesOf("The robot delivered.").includes("slop-word"))
 })
 
+check("uses word boundaries for phrases so normal engineering words pass", () => {
+  assert.strictEqual(lintText("Use import if the file exists.").ok, true)
+  assert.strictEqual(lintText("We start if the lock is free and restart if it crashes.").ok, true)
+  assert.strictEqual(lintText("A short if branch compiles to cmov.").ok, true)
+  assert.strictEqual(lintText("We drop all stale caches at boot.").ok, true)
+  assert.strictEqual(lintText("We spawn a thread per connection from a threadpool.").ok, true)
+  assert.ok(!rulesOf("Anyone disagree?").includes("engagement-bait"))
+
+  assert.ok(rulesOf("RT if you have been burned by this.").includes("engagement-bait"))
+  assert.ok(rulesOf("Drop a comment with your stack.").includes("engagement-bait"))
+  assert.ok(rulesOf("A thread: how we built the parser.").includes("slop-phrase"))
+  assert.ok(rulesOf("How we built the parser (a thread)").includes("thread-marker"))
+})
+
+check("does not falsely reject conceptual categories in voice-never", () => {
+  const report = lintText("X counts every emoji as 2 weighted chars and we stripped hashtags from the parser.", {
+    voice: DEFAULT_VOICE,
+  })
+  assert.ok(!report.issues.some((issue) => issue.rule === "voice-never"))
+  assert.strictEqual(report.ok, true)
+
+  const derivedVoice = {
+    name: "Will",
+    about: "Systems engineer",
+    never: ["hashtags", "emoji", "threads", "hedging", "engagement bait", "crushing it"],
+    examples: [],
+  }
+  assert.strictEqual(
+    lintText("8 worker threads cut latency in half without hedging requests.", { voice: derivedVoice }).ok,
+    true,
+  )
+  assert.strictEqual(lintText("We are crushing it this quarter.", { voice: derivedVoice }).ok, false)
+})
+
+check("tightens contrast-cliche to real AI contrast patterns", () => {
+  assert.ok(rulesOf("It's not speed, it's clarity.").includes("contrast-cliche"))
+  assert.ok(rulesOf("Not just a linter, but a workflow.").includes("contrast-cliche"))
+  assert.ok(rulesOf("Not about speed, it's about reliability.").includes("contrast-cliche"))
+  assert.ok(rulesOf("This isn't a cache, it's a memory leak.").includes("contrast-cliche"))
+
+  assert.ok(!rulesOf("It's fast, but uses too much RAM.").includes("contrast-cliche"))
+  assert.ok(!rulesOf("Did not expect that, but it worked.").includes("contrast-cliche"))
+  assert.ok(!rulesOf("It's not ready yet, but we ship Friday.").includes("contrast-cliche"))
+})
+
+check("ignores fractions and dates while catching real thread markers", () => {
+  assert.ok(!rulesOf("Our ingest pipeline runs 24/7 on bare metal.").includes("thread-marker"))
+  assert.ok(!rulesOf("Our ingest pipeline runs 24/7").includes("thread-marker"))
+  assert.ok(!rulesOf("Only 1/2 of the test suite needed a database.").includes("thread-marker"))
+  assert.ok(!rulesOf("3/4 of our p99 latency was JSON parsing.").includes("thread-marker"))
+  assert.ok(!rulesOf("Shipped the rewrite on 12/01.").includes("thread-marker"))
+
+  assert.ok(rulesOf("1/5 How we cut build time by 60%.").includes("thread-marker"))
+  assert.ok(rulesOf("How we cut build time by 60%. 1/5").includes("thread-marker"))
+  assert.ok(rulesOf("How we cut build time (1/5)").includes("thread-marker"))
+  assert.ok(rulesOf("1/5: How we cut build time.").includes("thread-marker"))
+  assert.ok(rulesOf("1/ How we cut build time.").includes("thread-marker"))
+})
+
+check("does not flag CLI flags as em dashes", () => {
+  assert.ok(!rulesOf("Pass --live or --schedule to the CLI.").includes("em-dash"))
+  assert.ok(!rulesOf("--dry-run prints the exact request.").includes("em-dash"))
+  assert.ok(rulesOf("Fast -- and clean.").includes("em-dash"))
+  assert.ok(rulesOf("Fast—and clean.").includes("em-dash"))
+  assert.ok(rulesOf("Fast--clean.").includes("em-dash"))
+})
+
 check("warns on links in the body unless allowed", () => {
   assert.ok(rulesOf("Read it here https://vibelang.sh/spec").includes("link-in-body"))
   const allowed = lintText("Read it here https://vibelang.sh/spec", { allowLinks: true })
   assert.ok(!allowed.issues.some((issue) => issue.rule === "link-in-body"))
+  assert.ok(!rulesOf("Run deploy.sh after building lib.so.").includes("link-in-body"))
 })
 
 check("warns on a question ending and an ellipsis", () => {
@@ -51,15 +120,32 @@ check("catches announcement voice and throat clearing", () => {
   assert.ok(rulesOf("So, I've been thinking about build systems.").includes("throat-clearing"))
 })
 
-check("catches the breathing layout", () => {
+check("catches breathing layout per post without penalising threads", () => {
   assert.ok(rulesOf("One line.\n\nAnother line.\n\nA third line.").includes("breathing-layout"))
+  const threadReport = lint(["First post.", "Second post.", "Third post."])
+  assert.ok(!threadReport.issues.some((issue) => issue.rule === "breathing-layout"))
+  const badThreadPost = lint(["Clean post.", "One.\n\nTwo.\n\nThree."])
+  assert.ok(badThreadPost.issues.some((issue) => issue.rule === "breathing-layout"))
 })
 
-check("checks each post of a thread for length", () => {
+check("checks each post of a thread for emptiness, length and max weightedLength", () => {
   const report = lint(["short", "fine"], { max: 10 })
   assert.strictEqual(report.ok, true)
+  assert.strictEqual(report.weightedLength, 5)
+
+  const varied = lint(["short", "this second post is much longer"], { max: 100 })
+  assert.strictEqual(varied.weightedLength, 31)
+
   const long = lint(["this post is longer than ten"], { max: 10 })
   assert.ok(long.issues.some((issue) => issue.rule === "length"))
+
+  const emptySecond = lint(["good post", "   "])
+  assert.strictEqual(emptySecond.ok, false)
+  assert.ok(emptySecond.issues.some((issue) => issue.rule === "empty"))
+
+  const emptyArray = lint([])
+  assert.strictEqual(emptyArray.ok, false)
+  assert.ok(emptyArray.issues.some((issue) => issue.rule === "empty"))
 })
 
 check("enforces a voice's never list and ignores blank entries", () => {
@@ -68,4 +154,20 @@ check("enforces a voice's never list and ignores blank entries", () => {
   assert.ok(report.issues.some((issue) => issue.rule === "voice-never"))
   const clean = lintText("Built a 40% faster compiler by deleting one cache.", { voice })
   assert.strictEqual(clean.ok, true)
+})
+
+check("catches smart-quoted slop, quoted slop words, ZWJ/keycap emoji and avoids markdown false positives", () => {
+  assert.ok(rulesOf("Here’s the thing: compilers are fast.").includes("slop-phrase"))
+  assert.ok(rulesOf("It’s not speed, it’s clarity.").includes("contrast-cliche"))
+  assert.ok(rulesOf("We’re thrilled to ship v2.").includes("corporate-we"))
+  assert.ok(rulesOf("We 'delve' into the -robust- parser.").includes("slop-word"))
+
+  const zwj = lintText("shipped it 👨‍👩‍👧‍👦")
+  const zwjIssue = zwj.issues.find((issue) => issue.rule === "emoji")
+  assert.ok(zwjIssue?.message.startsWith("1 emoji"))
+  assert.ok(rulesOf("step 1️⃣ done").includes("emoji"))
+
+  assert.ok(!rulesOf("We deleted __init__.py and __dirname and 2 ** 10 worked.").includes("markdown"))
+  assert.ok(rulesOf("This is **bold** markdown.").includes("markdown"))
+  assert.ok(rulesOf("This is __underlined__ markdown.").includes("markdown"))
 })

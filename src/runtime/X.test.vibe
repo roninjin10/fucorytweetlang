@@ -1,11 +1,30 @@
 import { assert, it } from "@effect/vitest"
-import { createdId, Poster, PostError, postUrl, recording, XLive } from "./X.vibe"
+import { createdId, DryRunPoster, Poster, PostError, postUrl, recording, XLive } from "./X.vibe"
 
-function jsonResponse(request: HttpClientRequest.HttpClientRequest, text: string, status: number = 200) {
+function rawJsonResponse(request: HttpClientRequest.HttpClientRequest, text: string, status: number = 200) {
   return HttpClientResponse.fromWeb(
     request,
     HttpServerResponse.toWeb(HttpServerResponse.text(text, { status, contentType: "application/json" })),
   )
+}
+
+function fakeHttp(
+  handler: (request: HttpClientRequest.HttpClientRequest, url: URL) => HttpServerResponse.HttpServerResponse!never,
+) {
+  return Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request, url) =>
+      effect {
+        const res = try handler(request, url)
+        return HttpClientResponse.fromWeb(request, HttpServerResponse.toWeb(res))
+      }
+    ),
+  )
+}
+
+effect function jsonResponse(body: unknown, status: number = 200, headers: Record<string, string> = {}) {
+  return HttpServerResponse.json(body, { status, headers }) catch () =>
+    HttpServerResponse.text("{}", { status, headers: { "content-type": "application/json", ...headers } })
 }
 
 it.effect("posts a thread as a chain through the recording layer", effect () => {
@@ -24,6 +43,8 @@ it.effect("reads the created id and builds urls", effect () => {
     assert.strictEqual(createdId({ data: { id: "123", text: "x" } }), "123")
     assert.strictEqual(createdId({ errors: [] }), undefined)
     assert.strictEqual(postUrl("@fucory", "123"), "https://x.com/fucory/status/123")
+    assert.strictEqual(postUrl("@@", "123"), "https://x.com/i/status/123")
+    assert.strictEqual(postUrl("   ", "123"), "https://x.com/i/status/123")
   })
 })
 
@@ -42,7 +63,7 @@ it.effect("XLive chains self-replies and redacts X_ACCESS_TOKEN on failure", eff
             catch () => ({} as Record<string, unknown>)
           bodies.push(decoded)
         }
-        return jsonResponse(request, `{"data":{"id":"tw-${seq}"}}`, 201)
+        return rawJsonResponse(request, `{"data":{"id":"tw-${seq}"}}`, 201)
       }
     ),
   )
@@ -103,3 +124,58 @@ it.effect("XLive chains self-replies and redacts X_ACCESS_TOKEN on failure", eff
     })
   }
 })
+it.effect("rejects empty post lists in DryRunPoster", effect () => {
+  provide DryRunPoster {
+    const outcome = try exit((try Poster).post([]))
+    try Effect.try(() => {
+      assert.strictEqual(Exit.isFailure(outcome), true)
+      if (Exit.isFailure(outcome)) assert.ok(Cause.squash(outcome.cause) instanceof PostError)
+    })
+  }
+})
+
+it.live("XLive rejects empty posts, retries 429 and preserves partial postedIds on mid-thread failure", () =>
+  effect {
+    const config = ConfigProvider.layer(
+      ConfigProvider.fromEnvRecord({ X_ACCESS_TOKEN: "token-123", X_HANDLE: "@fucory" }),
+    )
+
+    // Empty posts rejected before any HTTP call
+    let emptyCalls = 0
+    const emptyHttp = fakeHttp(() => {
+      emptyCalls += 1
+      return jsonResponse({ data: { id: "never" } })
+    })
+    provide Layer.mergeAll(Layer.provide(XLive, emptyHttp), config) {
+      const outcome = try exit((try Poster).post([]))
+      try Effect.try(() => {
+        assert.strictEqual(emptyCalls, 0)
+        assert.strictEqual(Exit.isFailure(outcome), true)
+      })
+    }
+
+    // Retries 429 on first post, then fails with 403 on second post while preserving postedIds: ["t1"]
+    let calls = 0
+    const threadHttp = fakeHttp(() => {
+      calls += 1
+      if (calls === 1) return jsonResponse({ detail: "Too Many Requests" }, 429, { "retry-after": "0" })
+      if (calls === 2) return jsonResponse({ data: { id: "t1" } }, 201)
+      return jsonResponse({ detail: "Duplicate content" }, 403)
+    })
+    provide Layer.mergeAll(Layer.provide(XLive, threadHttp), config) {
+      const outcome = try exit((try Poster).post(["first post", "second post"]))
+      try Effect.try(() => {
+        assert.strictEqual(calls, 3)
+        assert.strictEqual(Exit.isFailure(outcome), true)
+        if (Exit.isFailure(outcome)) {
+          const err = Cause.squash(outcome.cause)
+          assert.ok(err instanceof PostError)
+          if (err instanceof PostError) {
+            assert.strictEqual(err.status, 403)
+            assert.ok(err.reason.includes("Duplicate content"))
+            assert.deepStrictEqual(err.postedIds, ["t1"])
+          }
+        }
+      })
+    }
+  })

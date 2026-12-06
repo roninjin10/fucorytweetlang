@@ -9,6 +9,7 @@ import type { Posted } from "./Model.vibe"
 export error PostError {
   reason: string
   status?: number
+  postedIds?: ReadonlyArray<string>
   get message(): string {
     return this.status === undefined ? this.reason : `${this.reason} (HTTP ${this.status})`
   }
@@ -19,6 +20,9 @@ export service Poster {
 }
 
 export const X_API = "https://api.x.com/2"
+
+const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504])
+const MAX_RETRIES = 2
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -33,7 +37,41 @@ export function createdId(body: unknown): string | undefined {
 }
 
 export function postUrl(handle: string, id: string): string {
-  return `https://x.com/${handle.replace(/^@/, "")}/status/${id}`
+  const clean = handle.trim().replace(/^@+/, "")
+  return `https://x.com/${clean === "" ? "i" : clean}/status/${id}`
+}
+
+export function xErrorMessage(text: string, status: number): string {
+  const trimmed = text.trim()
+  if (trimmed === "") return `X API request failed with status ${status}.`
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (isRecord(parsed)) {
+      for (const key of ["detail", "title", "message", "error"]) {
+        const value = parsed[key]
+        if (typeof value === "string" && value.trim() !== "") return value.trim()
+      }
+      const errors = parsed["errors"]
+      if (Array.isArray(errors) && errors.length > 0 && isRecord(errors[0])) {
+        const first = errors[0]
+        for (const key of ["message", "detail", "title"]) {
+          const value = first[key]
+          if (typeof value === "string" && value.trim() !== "") return value.trim()
+        }
+      }
+    }
+  } catch {
+    // plain-text error body
+  }
+  return trimmed.slice(0, 500)
+}
+
+function retryDelayMillis(attempt: number, retryAfter: string | undefined): number {
+  if (retryAfter !== undefined && retryAfter.trim() !== "") {
+    const seconds = Number(retryAfter)
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.min(5000, Math.round(seconds * 1000))
+  }
+  return 250 * 2 ** attempt
 }
 
 function redactSecret(text: string, secret: string): string {
@@ -53,14 +91,47 @@ function describeFailure(error: unknown, secret: string = ""): string {
   return redactSecret(out, secret)
 }
 
-effect function createPost(client: HttpClient.HttpClient, token: string, text: string, replyTo: string | undefined) {
+effect function createPostOnce(client: HttpClient.HttpClient, token: string, text: string, replyTo: string | undefined) {
   const body = replyTo === undefined ? { text } : { text, reply: { in_reply_to_tweet_id: replyTo } }
   const request = try HttpClientRequest.bodyJson(HttpClientRequest.post(`${X_API}/tweets`), body)
   const response = try client.execute(HttpClientRequest.bearerToken(request, token))
+  if (response.status < 200 || response.status >= 300) {
+    const raw = try Effect.orElseSucceed(response.text, () => "")
+    const retryAfter = response.headers["retry-after"]
+    throw {
+      error: new PostError({
+        reason: redactSecret(xErrorMessage(raw, response.status), token),
+        status: response.status,
+      }),
+      retryAfter: typeof retryAfter === "string" ? retryAfter : undefined,
+    }
+  }
   const json = try response.json
   const id = createdId(json)
   if (id === undefined) throw new PostError({ reason: "X returned no post id.", status: response.status })
   return id
+}
+
+effect function createPost(client: HttpClient.HttpClient, token: string, text: string, replyTo: string | undefined) {
+  let attempt = 0
+  while (true) {
+    const outcome = try exit(createPostOnce(client, token, text, replyTo))
+    if (Exit.isSuccess(outcome)) return outcome.value
+    if (Cause.hasInterruptsOnly(outcome.cause)) return try Effect.failCause(outcome.cause)
+    const failure = Cause.squash(outcome.cause)
+    if (isRecord(failure) && failure["error"] instanceof PostError) {
+      const postError = failure["error"]
+      const retryAfter = typeof failure["retryAfter"] === "string" ? failure["retryAfter"] : undefined
+      if (postError.status !== undefined && RETRYABLE_STATUSES.has(postError.status) && attempt < MAX_RETRIES) {
+        try sleep(Duration.millis(retryDelayMillis(attempt, retryAfter)))
+        attempt += 1
+        continue
+      }
+      throw postError
+    }
+    if (failure instanceof PostError) throw failure
+    throw new PostError({ reason: describeFailure(failure, token) })
+  }
 }
 
 // Posts with the user token in `X_ACCESS_TOKEN`. `X_HANDLE` is only used to
@@ -68,9 +139,10 @@ effect function createPost(client: HttpClient.HttpClient, token: string, text: s
 export const XLive = Layer.effect(
   Poster,
   effect {
-    const client = HttpClient.filterStatusOk(try HttpClient.HttpClient)
+    const client = try HttpClient.HttpClient
     return {
       effect post(posts) {
+        if (posts.length === 0) throw new PostError({ reason: "Cannot post an empty list of posts." })
         const token = Config.Redacted("X_ACCESS_TOKEN") catch effect () => {
           throw new PostError({
             reason: "X_ACCESS_TOKEN is not set. Posting needs an OAuth 2.0 user token with tweet.write.",
@@ -87,7 +159,19 @@ export const XLive = Layer.effect(
           }
           const ids: Array<string> = []
           for (const text of posts) {
-            const id = try createPost(client, bearer, text, ids.at(-1))
+            const id = createPost(client, bearer, text, ids.at(-1)) catch effect (error) => {
+              if (error instanceof PostError) {
+                throw new PostError({
+                  reason: error.reason,
+                  ...(error.status === undefined ? {} : { status: error.status }),
+                  ...(ids.length === 0 ? {} : { postedIds: ids }),
+                })
+              }
+              throw new PostError({
+                reason: describeFailure(error, bearer),
+                ...(ids.length === 0 ? {} : { postedIds: ids }),
+              })
+            }
             ids.push(id)
           }
           return { ids, urls: ids.map((id) => postUrl(handle, id)) }
@@ -103,6 +187,7 @@ export const XLive = Layer.effect(
 // Prints instead of posting.
 export const DryRunPoster = Layer.succeed(Poster, {
   effect post(posts) {
+    if (posts.length === 0) throw new PostError({ reason: "Cannot post an empty list of posts." })
     for (const [index, text] of posts.entries()) {
       try Console.log(`[dry-run] ${posts.length === 1 ? "post" : `post ${index + 1}/${posts.length}`}:\n${text}\n`)
     }

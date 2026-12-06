@@ -9,10 +9,76 @@ export const DEFAULT_LIMIT = 280
 export const PREMIUM_LIMIT = 25000
 
 const URL_PATTERN =
-  /https?:\/\/[^\s<>"')\]]+|(?<![\w.@/])(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|sh|ai|xyz|co|app|me|so|tech|gg|tv)(?:\/[^\s<>"')\]]*)?/gi
+  /https?:\/\/(?:[^\s<>"')\].,!?;:]|[.,!?;:]+(?=[^\s<>"')\].,!?;:]))+|(?<![\w.@/])(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|sh|ai|xyz|co|app|me|so|tech|gg|tv)(?:\/(?:[^\s<>"')\].,!?;:]|[.,!?;:]+(?=[^\s<>"')\].,!?;:]))*|(?![\w-]|\.\w))/gi
 
 const EMOJI_PATTERN =
-  /\p{RI}\p{RI}|(?:\p{Extended_Pictographic}|[0-9#*]️?⃣)(?:️|\p{Emoji_Modifier})?(?:‍(?:\p{Extended_Pictographic})(?:️|\p{Emoji_Modifier})?)*/gu
+  /\p{RI}\p{RI}|(?:\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D(?:\p{Extended_Pictographic})(?:\uFE0F|\p{Emoji_Modifier})?)*/gu
+
+// Common bare filenames / code identifiers that look like `.sh` or `.io`
+// domains without a scheme or path. With `https://` or a `/path` they still
+// count as URLs.
+const TECHNICAL_FILENAMES = new Set([
+  "deploy.sh",
+  "install.sh",
+  "build.sh",
+  "run.sh",
+  "start.sh",
+  "stop.sh",
+  "setup.sh",
+  "init.sh",
+  "test.sh",
+  "check.sh",
+  "lint.sh",
+  "bench.sh",
+  "release.sh",
+  "publish.sh",
+  "migrate.sh",
+  "backup.sh",
+  "clean.sh",
+  "cleanup.sh",
+  "update.sh",
+  "upgrade.sh",
+  "sync.sh",
+  "bootstrap.sh",
+  "entrypoint.sh",
+  "entry.sh",
+  "script.sh",
+  "ci.sh",
+  "dev.sh",
+  "env.sh",
+  "config.sh",
+  "provision.sh",
+  "teardown.sh",
+  "rollback.sh",
+  "verify.sh",
+  "format.sh",
+  "watch.sh",
+  "docker.sh",
+  "main.io",
+  "std.io",
+  "os.io",
+  "fs.io",
+  "sys.io",
+  "net.io",
+  "file.io",
+  "bufio.io",
+  "core.io",
+  "base.io",
+  "index.io",
+  "lib.io",
+  "test.io",
+])
+
+function isRealUrl(candidate: string): boolean {
+  if (/^https?:\/\//i.test(candidate)) return true
+  if (candidate.includes("/")) return true
+  const lower = candidate.toLowerCase()
+  if (TECHNICAL_FILENAMES.has(lower)) return false
+  // Bare `*.so` without a scheme or path is almost always a shared library
+  // filename (e.g. `lib.so`, `libc.so`).
+  if (lower.endsWith(".so")) return false
+  return true
+}
 
 // Code point ranges that weigh 1; see twitter-text's config v3 `ranges`.
 const LIGHT_RANGES: ReadonlyArray<readonly [number, number]> = [
@@ -39,22 +105,28 @@ function weighPlainText(text: string): number {
 }
 
 export function urls(text: string): ReadonlyArray<string> {
-  return text.match(URL_PATTERN) ?? []
+  return (text.match(URL_PATTERN) ?? []).filter(isRealUrl)
 }
 
 export function emojis(text: string): ReadonlyArray<string> {
-  return (text.match(EMOJI_PATTERN) ?? []).filter((candidate) => /\p{Extended_Pictographic}|\p{RI}|⃣/u.test(candidate))
+  return (text.match(EMOJI_PATTERN) ?? []).filter((candidate) =>
+    /\p{Extended_Pictographic}|\p{RI}|\u20E3/u.test(candidate)
+  )
 }
 
 // The weighted length X charges for `text`.
 export function weightedLength(text: string): number {
   const normalized = text.normalize("NFC")
-  const withoutUrls = normalized.replace(URL_PATTERN, "")
-  const urlCount = urls(normalized).length
+  let urlCount = 0
+  const withoutUrls = normalized.replace(URL_PATTERN, (match) => {
+    if (!isRealUrl(match)) return match
+    urlCount += 1
+    return ""
+  })
   const emojiCount = emojis(withoutUrls).length
   const withoutEmoji = withoutUrls.replace(
     EMOJI_PATTERN,
-    (match) => (/\p{Extended_Pictographic}|\p{RI}|⃣/u.test(match) ? "" : match),
+    (match) => (/\p{Extended_Pictographic}|\p{RI}|\u20E3/u.test(match) ? "" : match),
   )
   return weighPlainText(withoutEmoji) + emojiCount * 2 + urlCount * URL_WEIGHT
 }

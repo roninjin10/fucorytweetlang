@@ -7,7 +7,27 @@ export interface Parsed {
   readonly flags: ReadonlyMap<string, string | true>
 }
 
-export function parseArgs(args: ReadonlyArray<string>, booleanFlags?: ReadonlySet<string>): Parsed {
+export error FlagError {
+  flag: string
+  reason: string
+  get message(): string {
+    return `--${this.flag}: ${this.reason}`
+  }
+}
+
+// Known boolean switches that never consume the following positional argument.
+export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
+  "live",
+  "dry-run",
+  "json",
+  "schedule",
+  "long",
+  "allow-links",
+  "force",
+  "help",
+])
+
+export function parseArgs(args: ReadonlyArray<string>, booleanFlags: ReadonlySet<string> = BOOLEAN_FLAGS): Parsed {
   const positionals: Array<string> = []
   const flags = new Map<string, string | true>()
   let index = 0
@@ -26,7 +46,7 @@ export function parseArgs(args: ReadonlyArray<string>, booleanFlags?: ReadonlySe
         continue
       }
       const next = args[index + 1]
-      if (booleanFlags?.has(body) === true || next === undefined || next.startsWith("--")) {
+      if (booleanFlags.has(body) || next === undefined || next.startsWith("--")) {
         flags.set(body, true)
         index += 1
       } else {
@@ -47,11 +67,59 @@ export function flagString(parsed: Parsed, name: string): string | undefined {
   return typeof value === "string" ? value : undefined
 }
 
+export effect function flagOptionalString(parsed: Parsed, name: string) {
+  if (!parsed.flags.has(name)) return undefined
+  const value = parsed.flags.get(name)
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new FlagError({ flag: name, reason: "expected a non-empty value." })
+  }
+  return value
+}
+
 export function flagNumber(parsed: Parsed, name: string): number | undefined {
   const value = flagString(parsed, name)
   if (value === undefined || value.trim() === "") return undefined
   const parsedNumber = Number(value)
   return Number.isFinite(parsedNumber) ? parsedNumber : undefined
+}
+
+export effect function flagPositiveInt(parsed: Parsed, name: string) {
+  const raw = parsed.flags.get(name)
+  if (raw === undefined) return undefined
+  if (typeof raw !== "string" || raw.trim() === "") {
+    throw new FlagError({ flag: name, reason: "expected a positive integer." })
+  }
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 1) {
+    throw new FlagError({ flag: name, reason: `expected a positive integer, got ${raw}.` })
+  }
+  return value
+}
+
+export effect function flagPositiveNumber(parsed: Parsed, name: string) {
+  const raw = parsed.flags.get(name)
+  if (raw === undefined) return undefined
+  if (typeof raw !== "string" || raw.trim() === "") {
+    throw new FlagError({ flag: name, reason: "expected a positive number." })
+  }
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new FlagError({ flag: name, reason: `expected a positive number, got ${raw}.` })
+  }
+  return value
+}
+
+export effect function flagPort(parsed: Parsed, name: string) {
+  const raw = parsed.flags.get(name)
+  if (raw === undefined) return undefined
+  if (typeof raw !== "string" || raw.trim() === "") {
+    throw new FlagError({ flag: name, reason: "expected a port between 0 and 65535." })
+  }
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0 || value > 65535) {
+    throw new FlagError({ flag: name, reason: `expected a port between 0 and 65535, got ${raw}.` })
+  }
+  return value
 }
 
 export function flagBoolean(parsed: Parsed, name: string): boolean {

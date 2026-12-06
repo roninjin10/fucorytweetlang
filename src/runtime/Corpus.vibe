@@ -74,11 +74,16 @@ function expandUrls(text: string, entities: unknown): string {
   return out
 }
 
+const HTML_ENTITIES: Readonly<Record<string, string>> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": "\"",
+  "&#39;": "'",
+}
+
 function decodeEntities(text: string): string {
-  return text.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(
-    /&#39;/g,
-    "'",
-  )
+  return text.replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => HTML_ENTITIES[entity] ?? entity)
 }
 
 // One archive entry (`{ tweet: {...} }` or a bare tweet object) to a Post.
@@ -92,8 +97,7 @@ export function postFromArchive(entry: unknown): Post | undefined {
   const isRepost = text.startsWith("RT @") || tweet["retweeted_status"] !== undefined
   const replyStatus = asString(tweet["in_reply_to_status_id_str"])
   const replyUser = asString(tweet["in_reply_to_user_id_str"])
-  const isReply = (replyStatus !== undefined && replyStatus !== "")
-    || (replyUser !== undefined && replyUser !== "")
+  const isReply = (replyStatus !== undefined && replyStatus !== "") || (replyUser !== undefined && replyUser !== "")
   return {
     id,
     text,
@@ -147,7 +151,7 @@ export function postFromApi(item: unknown): Post | undefined {
     text: decodeEntities(text),
     createdAt: isoDate(asString(item["created_at"])),
     likes: asCount(metrics["like_count"]),
-    reposts: asCount(metrics["retweet_count"]) + asCount(metrics["repost_count"]),
+    reposts: asCount(metrics["repost_count"] ?? metrics["retweet_count"]),
     replies: asCount(metrics["reply_count"]),
     isReply: kinds.includes("replied_to"),
     isRepost: kinds.includes("retweeted"),

@@ -1,5 +1,10 @@
 node_modules/
 dist/
+coverage/
+*.log
+.DS_Store
+.env
+.env.*
 # Declarations the compiler writes for stock TypeScript tools (vibe.sidecarDir).
 .vibe/
 # Lowered programs, run drivers, and the local workspace, corpus and schedule.

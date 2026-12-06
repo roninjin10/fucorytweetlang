@@ -40,12 +40,37 @@ export service Grok {
 
 export const DEFAULT_BASE_URL = "https://api.x.ai/v1"
 
+const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504])
+const MAX_RETRIES = 2
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+export function normalizeBaseUrl(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, "")
+}
+
 // Pulls the `output_text` out of a Responses API body.
 export function outputText(body: unknown): string | undefined {
+  if (!isRecord(body)) return undefined
+  const output = body["output"]
+  if (!Array.isArray(output)) return undefined
+  const texts: Array<string> = []
+  for (const item of output) {
+    if (!isRecord(item) || item["type"] !== "message") continue
+    const content = item["content"]
+    if (!Array.isArray(content)) continue
+    for (const part of content) {
+      if (isRecord(part) && part["type"] === "output_text" && typeof part["text"] === "string") {
+        texts.push(part["text"])
+      }
+    }
+  }
+  return texts.length === 0 ? undefined : texts.join("")
+}
+
+export function refusalText(body: unknown): string | undefined {
   if (!isRecord(body)) return undefined
   const output = body["output"]
   if (!Array.isArray(output)) return undefined
@@ -54,16 +79,58 @@ export function outputText(body: unknown): string | undefined {
     const content = item["content"]
     if (!Array.isArray(content)) continue
     for (const part of content) {
-      if (isRecord(part) && part["type"] === "output_text" && typeof part["text"] === "string") return part["text"]
+      if (!isRecord(part) || part["type"] !== "refusal") continue
+      if (typeof part["refusal"] === "string" && part["refusal"].trim() !== "") return part["refusal"].trim()
+      if (typeof part["text"] === "string" && part["text"].trim() !== "") return part["text"].trim()
+      return "The model refused to answer."
     }
   }
   return undefined
+}
+
+export function incompleteReason(body: unknown): string | undefined {
+  if (!isRecord(body) || body["status"] !== "incomplete") return undefined
+  const details = body["incomplete_details"]
+  if (isRecord(details) && typeof details["reason"] === "string" && details["reason"].trim() !== "") {
+    return details["reason"].trim()
+  }
+  return "incomplete"
 }
 
 export function citationsOf(body: unknown): ReadonlyArray<string> {
   if (!isRecord(body)) return []
   const citations = body["citations"]
   return Array.isArray(citations) ? citations.filter((entry): entry is string => typeof entry === "string") : []
+}
+
+function errorMessageFromBody(text: string, status: number): string {
+  const trimmed = text.trim()
+  if (trimmed === "") return `xAI request failed with status ${status}.`
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (isRecord(parsed)) {
+      const err = parsed["error"]
+      if (typeof err === "string" && err.trim() !== "") return err.trim()
+      if (isRecord(err) && typeof err["message"] === "string" && err["message"].trim() !== "") {
+        return err["message"].trim()
+      }
+      for (const key of ["message", "detail"]) {
+        const value = parsed[key]
+        if (typeof value === "string" && value.trim() !== "") return value.trim()
+      }
+    }
+  } catch {
+    // plain-text error body
+  }
+  return trimmed.slice(0, 500)
+}
+
+function retryDelayMillis(attempt: number, retryAfter: string | undefined): number {
+  if (retryAfter !== undefined && retryAfter.trim() !== "") {
+    const seconds = Number(retryAfter)
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.min(5000, Math.round(seconds * 1000))
+  }
+  return 250 * 2 ** attempt
 }
 
 // The request body for `POST /v1/responses`.
@@ -112,27 +179,35 @@ function responseStatus(error: unknown): number | undefined {
   return undefined
 }
 
-effect function callResponses(
+effect function callResponsesOnce(
   client: HttpClient.HttpClient,
   baseUrl: string,
-  apiKey: Redacted.Redacted<string>,
+  key: string,
   request: GrokRequest,
 ) {
-  const key = (try Effect.try(() => Redacted.value(apiKey))).trim()
-  if (key === "") {
-    throw new GrokError({ reason: "XAI_API_KEY is empty. Create a key at console.x.ai and export it." })
-  }
-  const normalizedBase = baseUrl.trim().replace(/\/+$/, "")
-  const bare = HttpClientRequest.post(`${normalizedBase}/responses`)
+  const bare = HttpClientRequest.post(`${normalizeBaseUrl(baseUrl)}/responses`)
   const withBody = try HttpClientRequest.bodyJson(bare, requestBody(request))
-  const response = client.execute(HttpClientRequest.bearerToken(withBody, key)) catch effect (error) => {
-    const status = responseStatus(error)
-    throw new GrokError({
-      reason: describeFailure(error, key),
-      ...(status === undefined ? {} : { status }),
-    })
+  const response = try client.execute(HttpClientRequest.bearerToken(withBody, key))
+  if (response.status < 200 || response.status >= 300) {
+    const raw = try Effect.orElseSucceed(response.text, () => "")
+    const retryAfter = response.headers["retry-after"]
+    throw {
+      error: new GrokError({
+        reason: redactSecret(errorMessageFromBody(raw, response.status), key),
+        status: response.status,
+      }),
+      retryAfter: typeof retryAfter === "string" ? retryAfter : undefined,
+    }
   }
   const body = try response.json
+  const refusal = refusalText(body)
+  if (refusal !== undefined) {
+    throw new GrokError({ reason: `The model refused the request: ${refusal}`, status: response.status })
+  }
+  const incomplete = incompleteReason(body)
+  if (incomplete !== undefined) {
+    throw new GrokError({ reason: `The response was incomplete (${incomplete}).`, status: response.status })
+  }
   const text = outputText(body)
   if (text === undefined) {
     throw new GrokError({ reason: "The response carried no output_text.", status: response.status })
@@ -144,13 +219,49 @@ effect function callResponses(
   return { json, citations: citationsOf(body), model: request.model }
 }
 
+effect function callResponses(
+  client: HttpClient.HttpClient,
+  baseUrl: string,
+  apiKey: Redacted.Redacted<string>,
+  request: GrokRequest,
+) {
+  const key = (try Effect.try(() => Redacted.value(apiKey))).trim()
+  if (key === "") {
+    throw new GrokError({ reason: "XAI_API_KEY is empty. Create a key at console.x.ai and export it." })
+  }
+  const normalizedBase = normalizeBaseUrl(baseUrl)
+  const resolvedBase = normalizedBase === "" ? DEFAULT_BASE_URL : normalizedBase
+  let attempt = 0
+  while (true) {
+    const outcome = try exit(callResponsesOnce(client, resolvedBase, key, request))
+    if (Exit.isSuccess(outcome)) return outcome.value
+    if (Cause.hasInterruptsOnly(outcome.cause)) return try Effect.failCause(outcome.cause)
+    const failure = Cause.squash(outcome.cause)
+    if (
+      isRecord(failure)
+      && failure["error"] instanceof GrokError
+    ) {
+      const grokError = failure["error"]
+      const retryAfter = typeof failure["retryAfter"] === "string" ? failure["retryAfter"] : undefined
+      if (grokError.status !== undefined && RETRYABLE_STATUSES.has(grokError.status) && attempt < MAX_RETRIES) {
+        try sleep(Duration.millis(retryDelayMillis(attempt, retryAfter)))
+        attempt += 1
+        continue
+      }
+      throw grokError
+    }
+    if (failure instanceof GrokError) throw failure
+    throw new GrokError({ reason: describeFailure(failure, key) })
+  }
+}
+
 // Reads `XAI_API_KEY` (and optionally `XAI_BASE_URL`) on first use and talks
 // to xAI. Building the layer never fails, so commands that do not need the
 // model run without a key.
 export const GrokLive = Layer.effect(
   Grok,
   effect {
-    const client = HttpClient.filterStatusOk(try HttpClient.HttpClient)
+    const client = try HttpClient.HttpClient
     return {
       effect complete(request) {
         const apiKey = Config.Redacted("XAI_API_KEY") catch effect () => {

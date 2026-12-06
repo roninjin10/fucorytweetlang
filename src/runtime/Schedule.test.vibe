@@ -12,15 +12,17 @@ const post = (id: string, at: string, status: ScheduledPost["status"] = "pending
   postedIds: [],
 })
 
-it.effect("parses wall-clock time in a zone", effect () => {
+it.effect("parses wall-clock time in 2-segment, 3-segment and signed IANA zones", effect () => {
   const la = try parseInstant("2026-12-02 09:00 America/Los_Angeles")
   const iso = try parseInstant("2026-12-02T17:00:00Z")
   const offset = try parseInstant("2026-12-02T09:00:00-08:00")
-  const argentina = try parseInstant("2026-12-02 14:00 America/Argentina/Buenos_Aires")
+  const buenosAires = try parseInstant("2026-12-02 14:00 America/Argentina/Buenos_Aires")
+  const etcGmtPlus8 = try parseInstant("2026-12-02 09:00 Etc/GMT+8")
   try Effect.try(() => {
     assert.strictEqual(la, iso)
     assert.strictEqual(offset, iso)
-    assert.strictEqual(argentina, iso)
+    assert.strictEqual(buenosAires, iso)
+    assert.strictEqual(etcGmtPlus8, iso)
     assert.strictEqual(toIso(iso), "2026-12-02T17:00:00.000Z")
   })
 })
@@ -28,11 +30,18 @@ it.effect("parses wall-clock time in a zone", effect () => {
 it.effect("rejects bad instants with a reason", effect () => {
   const zone = try exit(parseInstant("2026-12-02 09:00 Mars/Olympus"))
   const shape = try exit(parseInstant("tomorrow at 9"))
+  const feb31Local = try exit(parseInstant("2026-02-31 09:00 America/Los_Angeles"))
+  const feb31Iso = try exit(parseInstant("2026-02-31T09:00:00Z"))
+  const nonLeap = try exit(parseInstant("2026-02-29T09:00:00Z"))
+  const apr31 = try exit(parseInstant("2026-04-31 09:00 UTC"))
+  const badOffset = try exit(parseInstant("2026-12-02T09:00:00+25:00"))
+  const leapDay = try parseInstant("2028-02-29T09:00:00Z")
   try Effect.try(() => {
-    assert.ok(Exit.isFailure(zone))
-    if (Exit.isFailure(zone)) assert.ok(Cause.squash(zone.cause) instanceof BadInstant)
-    assert.ok(Exit.isFailure(shape))
-    if (Exit.isFailure(shape)) assert.ok(Cause.squash(shape.cause) instanceof BadInstant)
+    for (const outcome of [zone, shape, feb31Local, feb31Iso, nonLeap, apr31, badOffset]) {
+      assert.strictEqual(Exit.isFailure(outcome), true)
+      if (Exit.isFailure(outcome)) assert.ok(Cause.squash(outcome.cause) instanceof BadInstant)
+    }
+    assert.strictEqual(toIso(leapDay), "2028-02-29T09:00:00.000Z")
   })
 })
 

@@ -16,9 +16,9 @@ const spec: TweetSpec = {
   search: [],
 }
 
-const card = (overall: number, slop: number = 1, fix: string = ""): Scorecard => ({
+const card = (overall: number, slop: number = 1, fix: string = "", specificity: number = 4): Scorecard => ({
   scores: [
-    { dimension: "specificity", score: 4, note: "" },
+    { dimension: "specificity", score: specificity, note: "" },
     { dimension: "hook", score: 4, note: "" },
     { dimension: "insight", score: 4, note: "" },
     { dimension: "voice", score: 4, note: "" },
@@ -87,19 +87,38 @@ it.effect("keeps the original when the rewrite scores lower", effect () => {
   }
 })
 
-it.effect("keeps the original when the rewrite regresses slop or fails the gate", effect () => {
+it.effect("never overwrites a gate-passing winner with a gate-failing rewrite", effect () => {
   const grok = scripted([
     drafts,
-    card(4, 1),
-    card(3, 1),
-    { angle: "plain", posts: ["a rewrite that keeps overall 4 but adds slop."] },
-    card(4, 3),
+    card(4, 1, "", 4), // passes all gates
+    card(3, 1, "", 4),
+    { angle: "plain", posts: ["a smoother rewrite that lost specificity and added slop."] },
+    card(5, 2, "", 3), // higher overall (5), but fails slop <= 1 and specificity >= 4!
   ])
   provide grok.layer {
     const result = try compose(spec)
     try Effect.try(() => {
-      assert.strictEqual(result.best?.draft.posts[0], drafts.candidates[1]?.posts[0])
       assert.strictEqual(result.passed, true)
+      assert.strictEqual(result.best?.draft.posts[0], drafts.candidates[1]?.posts[0])
+      assert.strictEqual(result.failures.length, 0)
+    })
+  }
+})
+
+it.effect("prefers a rewrite with fewer gate failures when neither passes", effect () => {
+  const grok = scripted([
+    drafts,
+    card(3, 2, "cut slop", 3), // fails 3 gates: overall, slop, specificity
+    card(2, 3, "", 2),
+    { angle: "plain", posts: ["tighter rewrite with 412 lines of vibelang."] },
+    card(3, 1, "", 4), // fails only 1 gate: overall
+  ])
+  provide grok.layer {
+    const result = try compose(spec)
+    try Effect.try(() => {
+      assert.strictEqual(result.passed, false)
+      assert.strictEqual(result.best?.draft.posts[0], "tighter rewrite with 412 lines of vibelang.")
+      assert.strictEqual(result.failures.length, 1)
     })
   }
 })
@@ -160,17 +179,82 @@ it.effect("runs only the stages a spec asks for", effect () => {
   }
 })
 
-it.effect("reports a malformed model reply as a ComposeError", effect () => {
-  const grok = scripted([{ nonsense: true }])
-  provide grok.layer {
-    const outcome = try exit(compose(spec))
+it.effect("honours omitted lint stage and refuses vacuous gate pass without judge", effect () => {
+  const onlySlop = { candidates: [{ angle: "slop", posts: ["Here's the thing #ai"] }] }
+
+  const draftOnlyGrok = scripted([onlySlop])
+  provide draftOnlyGrok.layer {
+    const draftOnly = try compose({ ...spec, stages: ["draft"] })
     try Effect.try(() => {
-      assert.ok(Exit.isFailure(outcome))
-      if (Exit.isFailure(outcome)) {
-        const failure = Cause.squash(outcome.cause)
-        assert.ok(failure instanceof ComposeError)
-        if (failure instanceof ComposeError) assert.strictEqual(failure.stage, "draft")
-      }
+      assert.strictEqual(draftOnly.passed, true)
+      assert.strictEqual(draftOnlyGrok.requests.length, 1)
+    })
+  }
+
+  const gateWithoutJudgeGrok = scripted([drafts])
+  provide gateWithoutJudgeGrok.layer {
+    const gateWithoutJudge = try compose({ ...spec, stages: ["draft", "lint", "gate"] })
+    try Effect.try(() => {
+      assert.strictEqual(gateWithoutJudge.passed, false)
+      assert.strictEqual(gateWithoutJudge.failures.length, DEFAULT_RUBRIC.gates.length)
+    })
+  }
+
+  const noDraftGrok = scripted([drafts])
+  provide noDraftGrok.layer {
+    const noDraftErr = try Effect.flip(compose({ ...spec, stages: ["lint"] }))
+    try Effect.try(() => {
+      assert.ok(noDraftErr instanceof ComposeError)
+      if (noDraftErr instanceof ComposeError) assert.strictEqual(noDraftErr.stage, "draft")
+    })
+  }
+})
+
+it.effect("rejects malformed, duplicate or out-of-range judge scorecards", effect () => {
+  const malformedGrok = scripted([{ nonsense: true }])
+  provide malformedGrok.layer {
+    const malformed = try Effect.flip(compose(spec))
+    try Effect.try(() => {
+      assert.ok(malformed instanceof ComposeError)
+      if (malformed instanceof ComposeError) assert.strictEqual(malformed.stage, "draft")
+    })
+  }
+
+  const dupCard: Scorecard = {
+    ...card(4),
+    scores: [...card(4).scores, { dimension: "slop", score: 5, note: "dup" }],
+  }
+  const dupGrok = scripted([{ candidates: [drafts.candidates[1]] }, dupCard])
+  provide dupGrok.layer {
+    const dupErr = try Effect.flip(compose({ ...spec, stages: ["draft", "lint", "judge", "gate"] }))
+    try Effect.try(() => {
+      assert.ok(dupErr instanceof ComposeError)
+      if (dupErr instanceof ComposeError) assert.strictEqual(dupErr.stage, "judge")
+    })
+  }
+
+  const outOfRangeCard: Scorecard = {
+    ...card(6),
+  }
+  const rangeGrok = scripted([{ candidates: [drafts.candidates[1]] }, outOfRangeCard])
+  provide rangeGrok.layer {
+    const rangeErr = try Effect.flip(compose({ ...spec, stages: ["draft", "lint", "judge", "gate"] }))
+    try Effect.try(() => {
+      assert.ok(rangeErr instanceof ComposeError)
+      if (rangeErr instanceof ComposeError) assert.strictEqual(rangeErr.stage, "judge")
+    })
+  }
+
+  const missingSlopCard: Scorecard = {
+    ...card(4),
+    scores: card(4).scores.filter((entry) => entry.dimension !== "slop"),
+  }
+  const missingSlopGrok = scripted([{ candidates: [drafts.candidates[1]] }, missingSlopCard])
+  provide missingSlopGrok.layer {
+    const missingSlopRes = try compose({ ...spec, stages: ["draft", "lint", "judge", "gate"] })
+    try Effect.try(() => {
+      assert.strictEqual(missingSlopRes.passed, false)
+      assert.ok(missingSlopRes.failures.some((failure) => failure.dimension === "slop"))
     })
   }
 })
@@ -200,4 +284,17 @@ it.effect("ranks by lint errors, then overall, then slop", effect () => {
       ],
     )
   })
+})
+
+it.effect("ignores blank humanize rewrites even when lint stage is omitted", effect () => {
+  const grok = scripted([
+    { candidates: [{ angle: "plain", posts: ["we cut compile time by 40%."] }] },
+    { angle: "plain", posts: ["   "] },
+  ])
+  provide grok.layer {
+    const result = try compose({ ...spec, stages: ["draft", "humanize"] })
+    try Effect.try(() => {
+      assert.strictEqual(result.best?.draft.posts[0], "we cut compile time by 40%.")
+    })
+  }
 })

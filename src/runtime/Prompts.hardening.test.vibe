@@ -1,0 +1,48 @@
+import { assert, it } from "@effect/vitest"
+import { DEFAULT_VOICE, defaultSpec, DIMENSIONS } from "./Model.vibe"
+import { DEFAULT_PROMPTS, draftSystem, humanizeSystem, JUDGE_SCHEMA, judgeSystem, render } from "./Prompts.vibe"
+
+function check(name: string, run: () => void) {
+  it.effect(name, effect () => {
+    try Effect.try(run)
+  })
+}
+
+const spec = defaultSpec({ name: "Idea", text: "compilers are confessions" }, DEFAULT_VOICE)
+
+check("JUDGE_SCHEMA enforces 1..5 score bounds and dimension count", () => {
+  const scoresSchema = JUDGE_SCHEMA.properties.scores
+  assert.strictEqual(scoresSchema.minItems, DIMENSIONS.length)
+  assert.strictEqual(scoresSchema.maxItems, DIMENSIONS.length)
+  assert.strictEqual(scoresSchema.items.properties.score.minimum, 1)
+  assert.strictEqual(scoresSchema.items.properties.score.maximum, 5)
+})
+
+check("humanizeSystem supplies the banned template variable", () => {
+  const custom = {
+    ...DEFAULT_PROMPTS,
+    humanize: "{{voice}}\n\n{{rules}}\n\n{{format}}\n\n{{banned}}\n\nLimit: {{limit}}",
+  }
+  const rendered = humanizeSystem(spec, custom)
+  assert.ok(!rendered.includes("{{banned}}"))
+  assert.ok(!rendered.includes("{{voice}}"))
+  assert.ok(!rendered.includes("{{rules}}"))
+  assert.ok(!rendered.includes("{{format}}"))
+  assert.ok(!rendered.includes("{{limit}}"))
+  assert.ok(rendered.includes("Stock phrases that disqualify"))
+  assert.ok(rendered.includes("Limit: 280"))
+})
+
+check("draftSystem and judgeSystem expand all placeholders", () => {
+  const draft = draftSystem(spec)
+  assert.ok(!draft.includes("{{"))
+  assert.ok(draft.includes("Stock phrases that disqualify"))
+  const judge = judgeSystem(spec.voice, spec.rubric)
+  assert.ok(!judge.includes("{{"))
+  assert.ok(judge.includes("slop <= 1"))
+})
+
+check("render leaves unknown and prototype-named placeholders untouched", () => {
+  const rendered = render("{{voice}} {{toString}} {{constructor}} {{__proto__}}", { voice: "Will" })
+  assert.strictEqual(rendered, "Will {{toString}} {{constructor}} {{__proto__}}")
+})

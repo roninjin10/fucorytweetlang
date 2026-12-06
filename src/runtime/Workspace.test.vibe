@@ -1,6 +1,14 @@
 import { assert, it } from "@effect/vitest"
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { render } from "../runtime/Prompts.vibe"
-import { EMPTY_WORKSPACE, freshId, memoryWorkspace, updateWorkspace, WorkspaceStore } from "./Workspace.vibe"
+import {
+  EMPTY_WORKSPACE,
+  freshId,
+  memoryWorkspace,
+  updateWorkspace,
+  workspaceFile,
+  WorkspaceStore,
+} from "./Workspace.vibe"
 
 it.effect("updates and reloads the workspace in memory", effect () => {
   provide memoryWorkspace {
@@ -16,6 +24,34 @@ it.effect("updates and reloads the workspace in memory", effect () => {
     })
   }
 })
+
+it.live("serializes concurrent workspace file updates atomically", () =>
+  Effect.provide(
+    scoped(effect {
+      const fs = try FileSystem.FileSystem
+      const directory = try fs.makeTempDirectoryScoped()
+      const path = `${directory}/ws/workspace.json`
+      provide workspaceFile(path) {
+        const ids = ["t1", "t2", "t3", "t4", "t5"]
+        try Effect.forEach(
+          ids,
+          (id) =>
+            updateWorkspace((workspace) => ({
+              ...workspace,
+              thoughts: [...workspace.thoughts, { id, text: `thought ${id}`, createdAt: "2026-11-30T00:00:00.000Z" }],
+            })),
+          { concurrency: "unbounded" },
+        )
+        const loaded = try (try WorkspaceStore).load()
+        const files = try fs.readDirectory(`${directory}/ws`)
+        try Effect.try(() => {
+          assert.deepStrictEqual(loaded.thoughts.map((entry) => entry.id).sort(), ids)
+          assert.deepStrictEqual(files, ["workspace.json"])
+        })
+      }
+    }),
+    NodeServices.layer,
+  ))
 
 it.effect("renders prompt templates and leaves unknown placeholders alone", effect () => {
   try Effect.try(() => {

@@ -94,7 +94,7 @@ For posting: `X_ACCESS_TOKEN` (an OAuth 2.0 user token with `tweet.read tweet.wr
 ```
 fucorytweetlang compile <file.tweet> [--out <file.vibe>] [--runtime <module>]
 fucorytweetlang run <file.tweet> [--only Name] [--schedule] [--json] [--runtime <module>] [--live]
-fucorytweetlang draft "<thought>" [--voice v.json] [--variants 6] [--max 280] [--thread 4] [--long] [--model grok-4.7] [--search x,web] [--context "..."] [--json]
+fucorytweetlang draft "<thought>" [--voice v.json] [--variants 6] [--max 280] [--thread 4] [--long] [--model grok-4.7] [--search x,web] [--context "..."] [--name Name] [--json]
 fucorytweetlang lint "<text>" [--max 280] [--allow-links]
 fucorytweetlang schedule add --at "<when>" [--name <name>] [--force] "<post>" ["<post 2>" ...]
 fucorytweetlang schedule list | cancel <id>

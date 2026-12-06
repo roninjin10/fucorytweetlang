@@ -158,15 +158,39 @@ export schema Posted {
   urls: ReadonlyArray<string>
 }
 
-export function scoreOf(scorecard: Scorecard, dimension: Dimension): number {
-  const found = scorecard.scores.find((entry) => entry.dimension === dimension)
-  return found === undefined ? 0 : found.score
+export function scoreOf(scorecard: Scorecard, dimension: Dimension): number | undefined {
+  const matches = scorecard.scores.filter((entry) => entry.dimension === dimension)
+  if (matches.length !== 1) return undefined
+  return matches[0]?.score
+}
+
+export function validateScorecard(scorecard: Scorecard): string | undefined {
+  const seen = new Set<Dimension>()
+  for (const entry of scorecard.scores) {
+    if (seen.has(entry.dimension)) {
+      return `Duplicate score for dimension "${entry.dimension}".`
+    }
+    seen.add(entry.dimension)
+    if (!Number.isFinite(entry.score) || entry.score < 1 || entry.score > 5) {
+      return `Score for dimension "${entry.dimension}" must be between 1 and 5 (got ${entry.score}).`
+    }
+  }
+  return undefined
 }
 
 export function gateFailures(rubric: Rubric, scorecard: Scorecard): ReadonlyArray<GateFailure> {
   const failures: Array<GateFailure> = []
   for (const gate of rubric.gates) {
     const got = scoreOf(scorecard, gate.dimension)
+    if (got === undefined || !Number.isFinite(got) || got < 1 || got > 5) {
+      failures.push({
+        dimension: gate.dimension,
+        op: gate.op,
+        wanted: gate.value,
+        got: got !== undefined && Number.isFinite(got) ? got : 0,
+      })
+      continue
+    }
     const passes = gate.op === ">=" ? got >= gate.value : got <= gate.value
     if (!passes) failures.push({ dimension: gate.dimension, op: gate.op, wanted: gate.value, got })
   }

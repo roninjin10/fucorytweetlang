@@ -25,14 +25,37 @@ it.effect("enqueues and updates in memory", effect () => {
   }
 })
 
-it.effect("derives ids from the clock and the spec name", effect () => {
-  const id = try nextId("Dsl Joke!")
+it.effect("derives unique ids from the clock, spec name and random suffix", effect () => {
+  const first = try nextId("Dsl Joke!")
+  const second = try nextId("Dsl Joke!")
   try Effect.try(() => {
-    assert.ok(/^[0-9a-z]+-dsl-joke$/.test(id))
+    assert.ok(/^[0-9a-z]+-dsl-joke-[0-9a-z]{4}$/.test(first), `unexpected id ${first}`)
+    assert.ok(/^[0-9a-z]+-dsl-joke-[0-9a-z]{4}$/.test(second), `unexpected id ${second}`)
+    assert.notStrictEqual(first, second)
   })
 })
 
-it.live("round-trips through a JSON file", () =>
+it.effect("serializes claim ownership for pending posts", effect () => {
+  provide memoryStore {
+    try enqueue(post("a"))
+    const store = try ScheduleStore
+    const first = try store.tryClaim("a")
+    const second = try store.tryClaim("a")
+    try store.releaseClaim("a")
+    const third = try store.tryClaim("a")
+    try update({ ...post("a"), status: "posted", postedIds: ["1"] })
+    try store.releaseClaim("a")
+    const afterPosted = try store.tryClaim("a")
+    try Effect.try(() => {
+      assert.strictEqual(first?.id, "a")
+      assert.strictEqual(second, undefined)
+      assert.strictEqual(third?.id, "a")
+      assert.strictEqual(afterPosted, undefined)
+    })
+  }
+})
+
+it.live("round-trips and serializes concurrent file writes atomically", () =>
   Effect.provide(
     scoped(effect {
       const fs = try FileSystem.FileSystem
@@ -40,14 +63,23 @@ it.live("round-trips through a JSON file", () =>
       const path = `${directory}/queue/schedule.json`
       provide fileStore(path) {
         const empty = try (try ScheduleStore).all()
-        try enqueue(post("a"))
-        try enqueue(post("b"))
+        const ids = ["a", "b", "c", "d", "e", "f"]
+        try Effect.forEach(ids, (id) => enqueue(post(id)), { concurrency: "unbounded" })
+        try Effect.forEach(
+          ids,
+          (id) => update({ ...post(id), status: "posted", postedIds: [`p-${id}`] }),
+          { concurrency: "unbounded" },
+        )
         const saved = try (try ScheduleStore).all()
         const text = try fs.readFileString(path)
+        const files = try fs.readDirectory(`${directory}/queue`)
         try Effect.try(() => {
           assert.deepStrictEqual(empty, [])
-          assert.deepStrictEqual(saved.map((entry) => entry.id), ["a", "b"])
+          assert.strictEqual(saved.length, ids.length)
+          assert.deepStrictEqual(saved.map((entry) => entry.id).sort(), ids)
+          assert.ok(saved.every((entry) => entry.status === "posted" && entry.postedIds[0] === `p-${entry.id}`))
           assert.ok(text.includes("\"spec\": \"Spec\""))
+          assert.deepStrictEqual(files, ["schedule.json"])
         })
       }
     }),

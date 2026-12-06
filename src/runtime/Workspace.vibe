@@ -34,6 +34,7 @@ export schema DraftRecord {
   status: DraftStatus
   result: ComposeResultSchema
   scheduledId?: string
+  format?: "single" | "thread" | "long"
 }
 
 export schema DeckSettings {
@@ -75,6 +76,7 @@ export const EMPTY_WORKSPACE: Workspace = {
 export service WorkspaceStore {
   load(): Workspace!StoreError
   save(workspace: Workspace): void!StoreError
+  modify(change: (workspace: Workspace) => Workspace): Workspace!StoreError
 }
 
 export service CorpusStore {
@@ -109,10 +111,16 @@ effect function writeJson(fs: FileSystem.FileSystem, pathService: Path.Path, pat
   return effect {
     try fs.makeDirectory(pathService.dirname(path), { recursive: true })
     const text = try Effect.try(() => JSON.stringify(value, null, 2))
-    const suffix = try Random.nextIntBetween(100000, 999999)
-    const tmp = `${path}.${suffix}.tmp`
-    try fs.writeFileString(tmp, `${text}\n`)
-    try fs.rename(tmp, path)
+    const millis = try Clock.currentTimeMillis
+    const noise = try Random.nextIntBetween(100000, 999999)
+    const temp = `${path}.${millis.toString(36)}.${noise.toString(36)}.tmp`
+    effect {
+      try fs.writeFileString(temp, `${text}\n`)
+      try fs.rename(temp, path)
+    } catch effect (error) => {
+      try Effect.ignore(fs.remove(temp))
+      throw error
+    }
   } catch effect (error) => {
     throw new StoreError({ path, reason: describeFailure(error) })
   }
@@ -124,12 +132,21 @@ export function workspaceFile(path: string = DEFAULT_WORKSPACE_PATH) {
     effect {
       const fs = try FileSystem.FileSystem
       const pathService = try Path.Path
+      const lock = try Semaphore.make(1)
       return {
         effect load() {
-          return try readJson(fs, path, Workspace, EMPTY_WORKSPACE)
+          return try lock.withPermits(1)(readJson(fs, path, Workspace, EMPTY_WORKSPACE))
         },
         effect save(workspace) {
-          try writeJson(fs, pathService, path, workspace)
+          try lock.withPermits(1)(writeJson(fs, pathService, path, workspace))
+        },
+        effect modify(change) {
+          return try lock.withPermits(1)(effect {
+            const current = try readJson(fs, path, Workspace, EMPTY_WORKSPACE)
+            const next = change(current)
+            try writeJson(fs, pathService, path, next)
+            return next
+          })
         },
       }
     },
@@ -142,12 +159,13 @@ export function corpusFile(path: string = DEFAULT_CORPUS_PATH) {
     effect {
       const fs = try FileSystem.FileSystem
       const pathService = try Path.Path
+      const lock = try Semaphore.make(1)
       return {
         effect load() {
-          return try readJson(fs, path, CorpusSchema, EMPTY_CORPUS)
+          return try lock.withPermits(1)(readJson(fs, path, CorpusSchema, EMPTY_CORPUS))
         },
         effect save(corpus) {
-          try writeJson(fs, pathService, path, corpus)
+          try lock.withPermits(1)(writeJson(fs, pathService, path, corpus))
         },
       }
     },
@@ -164,6 +182,9 @@ export const memoryWorkspace = Layer.effect(
       },
       effect save(workspace) {
         try Ref.set(ref, workspace)
+      },
+      effect modify(change) {
+        return try Ref.updateAndGet(ref, change)
       },
     }
   },
@@ -184,12 +205,10 @@ export const memoryCorpus = Layer.effect(
   },
 )
 
-// Applies `change` to the stored workspace and saves it.
+// Applies `change` to the stored workspace atomically and saves it.
 export effect function updateWorkspace(change: (workspace: Workspace) => Workspace) {
   const store = try WorkspaceStore
-  const next = change(try store.load())
-  try store.save(next)
-  return next
+  return try store.modify(change)
 }
 
 export effect function freshId(prefix: string) {

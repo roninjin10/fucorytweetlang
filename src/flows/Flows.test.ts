@@ -1,10 +1,11 @@
+import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, it } from "@effect/vitest"
-import { Effect, Layer } from "effect"
+import { Duration, Effect, FileSystem, Layer } from "effect"
 import { scripted } from "../runtime/Grok.vibe"
-import type { Scorecard, TweetSpec } from "../runtime/Model.vibe"
+import type { ScheduledPost, Scorecard, TweetSpec } from "../runtime/Model.vibe"
 import { DEFAULT_RUBRIC, DEFAULT_VOICE } from "../runtime/Model.vibe"
-import { memoryStore, ScheduleStore } from "../runtime/Store.vibe"
-import { recording } from "../runtime/X.vibe"
+import { enqueue, fileStore, memoryStore, ScheduleStore } from "../runtime/Store.vibe"
+import { Poster, PostError, recording } from "../runtime/X.vibe"
 import { ComposeFlow, composeRuntime, FlowError, PublishDueFlow, publishDueRuntime, ScheduleFlow, scheduleRuntime } from "./Flows.ts"
 
 const spec: TweetSpec = {
@@ -86,5 +87,98 @@ it.live("ScheduleFlow refuses a result that failed the gate", () =>
     if (outcome._tag === "Failure") {
       assert.ok(outcome.failure instanceof FlowError)
       assert.ok(String(outcome.failure.reason).includes("did not pass the gate"))
+    }
+  }))
+
+it.live("PublishDueFlow publishes multiple due posts in parallel without losing file store updates", () =>
+  Effect.scoped(
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped()
+      const storePath = `${dir}/schedule.json`
+      const posted: Array<ReadonlyArray<string>> = []
+      const delayedPoster = Layer.succeed(Poster, {
+        post: (posts) =>
+          Effect.gen(function*() {
+            yield* Effect.sleep(Duration.millis(15))
+            posted.push(posts)
+            return { ids: [`id-${posted.length}`], urls: [] }
+          })
+      })
+      const storeLayer = fileStore(storePath).pipe(Layer.provide(NodeServices.layer))
+      const store = yield* Effect.provide(ScheduleStore, storeLayer)
+      const makeDue = (id: string, text: string): ScheduledPost => ({
+        id,
+        spec: "Spec",
+        posts: [text],
+        at: "2020-01-01T00:00:00.000Z",
+        status: "pending",
+        createdAt: "2020-01-01T00:00:00.000Z",
+        postedIds: []
+      })
+      const duePosts = [makeDue("p1", "first post"), makeDue("p2", "second post"), makeDue("p3", "third post")]
+      for (const item of duePosts) {
+        yield* enqueue(item).pipe(Effect.provideService(ScheduleStore, store))
+      }
+
+      const grok = scripted([])
+      const services = Layer.mergeAll(grok.layer, Layer.succeed(ScheduleStore, store), delayedPoster)
+      const publishLayer = publishDueRuntime.pipe(Layer.provideMerge(services))
+      const published = yield* PublishDueFlow.execute({ posts: duePosts }, { executionId: "publish-multi" }).pipe(
+        Effect.provide(publishLayer)
+      )
+
+      const all = yield* store.all()
+      assert.strictEqual(posted.length, 3)
+      assert.strictEqual(all.length, 3)
+      for (const item of duePosts) {
+        assert.strictEqual(published[item.id]?.status, "posted")
+        const saved = all.find((entry) => entry.id === item.id)
+        assert.strictEqual(saved?.status, "posted")
+        assert.strictEqual(saved?.postedIds.length, 1)
+      }
+    })
+  ).pipe(Effect.provide(NodeServices.layer)))
+
+it.live("PublishDueFlow preserves partial thread postedIds, avoids double-wrapping FlowError, and rejects cancelled posts", () =>
+  Effect.gen(function*() {
+    const failingPoster = Layer.succeed(Poster, {
+      post: () => Effect.fail(new PostError({ reason: "post 2 rejected", status: 403, postedIds: ["partial-1"] }))
+    })
+    const store = yield* Effect.provide(ScheduleStore, memoryStore)
+    const pendingThread: ScheduledPost = {
+      id: "thread-partial",
+      spec: "Spec",
+      posts: ["one", "two"],
+      at: "2020-01-01T00:00:00.000Z",
+      status: "pending",
+      createdAt: "2020-01-01T00:00:00.000Z",
+      postedIds: []
+    }
+    yield* enqueue(pendingThread).pipe(Effect.provideService(ScheduleStore, store))
+    const services = Layer.mergeAll(scripted([]).layer, Layer.succeed(ScheduleStore, store), failingPoster)
+    const publishLayer = publishDueRuntime.pipe(Layer.provideMerge(services))
+
+    const partialOutcome = yield* Effect.result(
+      PublishDueFlow.execute({ posts: [pendingThread] }, { executionId: "publish-partial" }).pipe(Effect.provide(publishLayer))
+    )
+    const all = yield* store.all()
+    assert.strictEqual(partialOutcome._tag, "Failure")
+    if (partialOutcome._tag === "Failure") {
+      assert.ok(partialOutcome.failure instanceof FlowError)
+      assert.ok(!partialOutcome.failure.reason.startsWith("FlowError:"))
+    }
+    assert.strictEqual(all[0]?.status, "failed")
+    assert.deepStrictEqual(all[0]?.postedIds, ["partial-1"])
+
+    const cancelledPost: ScheduledPost = { ...pendingThread, id: "untracked-cancelled", status: "cancelled" }
+    const cancelledOutcome = yield* Effect.result(
+      PublishDueFlow.execute({ posts: [cancelledPost] }, { executionId: "publish-cancelled" }).pipe(Effect.provide(publishLayer))
+    )
+    assert.strictEqual(cancelledOutcome._tag, "Failure")
+    if (cancelledOutcome._tag === "Failure") {
+      assert.ok(cancelledOutcome.failure instanceof FlowError)
+      assert.ok(cancelledOutcome.failure.reason.includes("cancelled, not pending"))
+      assert.ok(!cancelledOutcome.failure.reason.startsWith("FlowError:"))
     }
   }))

@@ -5,10 +5,25 @@
 
 import type { Post } from "./Corpus.vibe"
 import { postFromApi } from "./Corpus.vibe"
-import { PostError, X_API } from "./X.vibe"
+import { PostError, X_API, xErrorMessage } from "./X.vibe"
+
+const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504])
+const MAX_RETRIES = 2
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function retryDelayMillis(attempt: number, retryAfter: string | undefined): number {
+  if (retryAfter !== undefined && retryAfter.trim() !== "") {
+    const seconds = Number(retryAfter)
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.min(5000, Math.round(seconds * 1000))
+  }
+  return 250 * 2 ** attempt
+}
+
+function redact(text: string, secret: string): string {
+  return secret === "" ? text : text.split(secret).join("[REDACTED]")
 }
 
 export interface Pulled {
@@ -16,9 +31,42 @@ export interface Pulled {
   readonly posts: ReadonlyArray<Post>
 }
 
-effect function getJson(client: HttpClient.HttpClient, token: string, url: string) {
+effect function getJsonOnce(client: HttpClient.HttpClient, token: string, url: string) {
   const response = try client.execute(HttpClientRequest.bearerToken(HttpClientRequest.get(url), token))
+  if (response.status < 200 || response.status >= 300) {
+    const raw = try Effect.orElseSucceed(response.text, () => "")
+    const retryAfter = response.headers["retry-after"]
+    throw {
+      error: new PostError({ reason: redact(xErrorMessage(raw, response.status), token), status: response.status }),
+      retryAfter: typeof retryAfter === "string" ? retryAfter : undefined,
+    }
+  }
   return try response.json
+}
+
+effect function getJson(client: HttpClient.HttpClient, token: string, url: string) {
+  let attempt = 0
+  while (true) {
+    const outcome = try exit(getJsonOnce(client, token, url))
+    if (Exit.isSuccess(outcome)) return outcome.value
+    if (Cause.hasInterruptsOnly(outcome.cause)) return try Effect.failCause(outcome.cause)
+    const failure = Cause.squash(outcome.cause)
+    if (isRecord(failure) && failure["error"] instanceof PostError) {
+      const postError = failure["error"]
+      const retryAfter = typeof failure["retryAfter"] === "string" ? failure["retryAfter"] : undefined
+      if (postError.status !== undefined && RETRYABLE_STATUSES.has(postError.status) && attempt < MAX_RETRIES) {
+        try sleep(Duration.millis(retryDelayMillis(attempt, retryAfter)))
+        attempt += 1
+        continue
+      }
+      throw postError
+    }
+    if (failure instanceof PostError) throw failure
+    const reason = typeof failure === "object" && failure !== null && "message" in failure
+      ? String(failure.message)
+      : String(failure)
+    throw new PostError({ reason: redact(reason, token) })
+  }
 }
 
 // Pulls up to `limit` of the authenticated user's posts, newest first.
@@ -26,7 +74,7 @@ export effect function pullOwnPosts(limit: number = 1000) {
   const maxPosts = Number.isFinite(limit) ? Math.max(0, Math.trunc(limit)) : 1000
   let token = ""
   return effect {
-    const client = HttpClient.filterStatusOk(try HttpClient.HttpClient)
+    const client = try HttpClient.HttpClient
     const redacted = Config.Redacted("X_ACCESS_TOKEN") catch effect () => {
       throw new PostError({
         reason: "X_ACCESS_TOKEN is not set. Pulling needs an OAuth 2.0 user token with tweet.read and users.read.",
@@ -43,9 +91,11 @@ export effect function pullOwnPosts(limit: number = 1000) {
     const id = typeof data["id"] === "string" ? data["id"] : undefined
     const handle = typeof data["username"] === "string" ? data["username"] : "me"
     if (id === undefined) throw new PostError({ reason: "X returned no user id for the token." })
-    const posts: Array<Post> = []
-    let next: string | undefined
     const encodedId = try Effect.try(() => encodeURIComponent(id))
+    const posts: Array<Post> = []
+    const seenIds = new Set<string>()
+    const seenTokens = new Set<string>()
+    let next: string | undefined
     while (posts.length < maxPosts) {
       const pageSize = Math.min(100, Math.max(5, maxPosts - posts.length))
       const cursor = next
@@ -59,11 +109,18 @@ export effect function pullOwnPosts(limit: number = 1000) {
       const items = isRecord(page) && Array.isArray(page["data"]) ? page["data"] : []
       for (const item of items) {
         const post = postFromApi(item)
-        if (post !== undefined) posts.push(post)
+        if (post !== undefined && !seenIds.has(post.id)) {
+          seenIds.add(post.id)
+          posts.push(post)
+        }
       }
       const meta = isRecord(page) && isRecord(page["meta"]) ? page["meta"] : {}
-      next = typeof meta["next_token"] === "string" ? meta["next_token"] : undefined
-      if (next === undefined || items.length === 0) break
+      const nextToken = typeof meta["next_token"] === "string" && meta["next_token"] !== ""
+        ? meta["next_token"]
+        : undefined
+      if (nextToken === undefined || seenTokens.has(nextToken) || items.length === 0) break
+      seenTokens.add(nextToken)
+      next = nextToken
     }
     return { handle, posts: posts.slice(0, maxPosts) } satisfies Pulled
   } catch effect (error) => {
@@ -71,7 +128,6 @@ export effect function pullOwnPosts(limit: number = 1000) {
     const raw = typeof error === "object" && error !== null && "message" in error
       ? String(error.message)
       : String(error)
-    const reason = token === "" ? raw : raw.split(token).join("[REDACTED]")
-    throw new PostError({ reason })
+    throw new PostError({ reason: redact(raw, token) })
   }
 }

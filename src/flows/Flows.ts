@@ -15,13 +15,13 @@ import { Effect, Layer, Schema } from "effect"
 import { compose } from "../runtime/Compose.vibe"
 import { ComposeResult, Posted, ScheduledPost, TweetSpec } from "../runtime/Model.vibe"
 import { parseInstant, toIso } from "../runtime/Schedule.vibe"
-import { enqueue, nextId, update } from "../runtime/Store.vibe"
-import { Poster } from "../runtime/X.vibe"
+import { enqueue, nextId, ScheduleStore, update } from "../runtime/Store.vibe"
+import { Poster, PostError } from "../runtime/X.vibe"
 
 /** Bumped whenever an implementation changes behaviour, so cached steps are not reused across versions. */
 export const IMPLEMENTATION_VERSION = "1"
 
-export class FlowError extends Schema.TaggedError<FlowError>()("FlowError", {
+export class FlowError extends Schema.TaggedError<FlowError, { readonly brand: unique symbol }>()("FlowError", {
   stage: Schema.String,
   reason: Schema.String
 }) {}
@@ -35,7 +35,8 @@ const describe = (error: unknown): string => {
   return String(error)
 }
 
-const toFlowError = (stage: string) => (error: unknown) => new FlowError({ stage, reason: describe(error) })
+const toFlowError = (stage: string) => (error: unknown) =>
+  error instanceof FlowError ? error : new FlowError({ stage, reason: describe(error) })
 
 const options = { implementationVersion: IMPLEMENTATION_VERSION, nondeterministic: true } as const
 
@@ -129,14 +130,44 @@ export const implementations = Layer.mergeAll(
   PublishAction.toLayer(
     ({ post }) =>
       Effect.gen(function*() {
-        const poster = yield* Poster
-        const outcome = yield* Effect.result(poster.post(post.posts))
-        if (outcome._tag === "Success") {
-          const posted: Posted = outcome.success
-          return yield* update({ ...post, status: "posted", postedIds: posted.ids })
+        const store = yield* ScheduleStore
+        const existing = (yield* store.all()).find((entry) => entry.id === post.id)
+        if (existing !== undefined && existing.status === "posted") {
+          return existing
         }
-        yield* update({ ...post, status: "failed", error: describe(outcome.failure) })
-        return yield* new FlowError({ stage: "publish", reason: describe(outcome.failure) })
+        if (existing !== undefined && existing.status !== "pending") {
+          return yield* new FlowError({ stage: "publish", reason: `Post ${post.id} is ${existing.status}, not pending.` })
+        }
+        if (existing === undefined && post.status === "posted") {
+          return post
+        }
+        if (existing === undefined && post.status !== "pending") {
+          return yield* new FlowError({ stage: "publish", reason: `Post ${post.id} is ${post.status}, not pending.` })
+        }
+        const claimed = existing === undefined ? post : yield* store.tryClaim(post.id)
+        if (claimed === undefined) {
+          const latest = (yield* store.all()).find((entry) => entry.id === post.id)
+          if (latest !== undefined && latest.status === "posted") return latest
+          if (latest !== undefined && latest.status !== "pending") {
+            return yield* new FlowError({ stage: "publish", reason: `Post ${post.id} is ${latest.status}, not pending.` })
+          }
+          return yield* new FlowError({ stage: "publish", reason: `Post ${post.id} is already being published.` })
+        }
+        const run = Effect.gen(function*() {
+          const poster = yield* Poster
+          const outcome = yield* Effect.result(poster.post(claimed.posts))
+          if (outcome._tag === "Success") {
+            const posted: Posted = outcome.success
+            return yield* update({ ...claimed, status: "posted", postedIds: posted.ids })
+          }
+          const failure = outcome.failure
+          const partialIds = failure instanceof PostError && failure.postedIds !== undefined
+            ? failure.postedIds
+            : claimed.postedIds
+          yield* update({ ...claimed, status: "failed", postedIds: partialIds, error: describe(failure) })
+          return yield* new FlowError({ stage: "publish", reason: describe(failure) })
+        })
+        return existing === undefined ? yield* run : yield* Effect.ensuring(run, store.releaseClaim(post.id))
       }).pipe(Effect.mapError(toFlowError("publish"))),
     options
   )

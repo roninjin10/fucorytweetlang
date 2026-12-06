@@ -57,8 +57,8 @@ export const runInherited = (
  */
 export const argv = (): ReadonlyArray<string> => process.argv.slice(2)
 
-/** Ends the process with `code` when it is not zero; a zero code lets `runMain` finish normally. */
+/** Sets the process exit code when non-zero so stdout/stderr flush and NodeRuntime finishes cleanly. */
 export const exitWith = (code: number): Effect.Effect<void> =>
   Effect.sync(() => {
-    if (code !== 0) process.exit(code)
+    if (code !== 0) process.exitCode = code
   })

@@ -120,7 +120,11 @@ let selectedThought = null;
 
 const toast = (message, ms = 3500) => { const t = $("toast"); t.textContent = message; t.classList.add("show"); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove("show"), ms); };
 const api = async (method, path, body) => {
-  const response = await fetch(path, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const response = await fetch(path, {
+    method,
+    headers: { "content-type": "application/json", "x-fucory-deck": "1" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   const json = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(json.error || response.statusText);
   return json;
@@ -151,11 +155,11 @@ function renderThoughts() {
     const card = document.createElement("div");
     card.className = "card thought" + (selectedThought === thought.id ? " selected" : "");
     card.innerHTML = `<div class="text">${esc(thought.text)}</div>${thought.context ? `<div class="meta">${esc(thought.context)}</div>` : ""}
-      <div class="meta">${when(thought.createdAt)} · ${drafts.length} draft${drafts.length === 1 ? "" : "s"}</div>
+      <div class="meta">${esc(when(thought.createdAt))} · ${drafts.length} draft${drafts.length === 1 ? "" : "s"}</div>
       <div class="actions"><button class="primary compose">Compose</button><button class="composeThread">Thread</button><button class="danger remove">Remove</button></div>`;
     card.querySelector(".compose").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/compose", { thoughtId: thought.id }); await refresh(); toast("composed"); });
     card.querySelector(".composeThread").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/compose", { thoughtId: thought.id, format: "thread" }); await refresh(); });
-    card.querySelector(".remove").onclick = (e) => busy(e.target, async () => { await api("DELETE", `/api/thoughts/${thought.id}`); await refresh(); });
+    card.querySelector(".remove").onclick = (e) => busy(e.target, async () => { await api("DELETE", `/api/thoughts/${encodeURIComponent(thought.id)}`); if (selectedThought === thought.id) selectedThought = null; await refresh(); });
     card.onclick = (e) => { if (e.target.tagName !== "BUTTON") { selectedThought = selectedThought === thought.id ? null : thought.id; render(); } };
     list.appendChild(card);
   }
@@ -189,13 +193,13 @@ function renderDrafts() {
         <button class="primary schedule">Schedule</button><button class="postNow">Post now</button><button class="danger discard">Discard</button>
       </div>
       <div class="editor" style="display:none"><textarea class="editText"></textarea><div class="actions"><button class="primary saveEdit">Save and re-lint</button><button class="cancelEdit">Cancel</button></div></div>`;
-    card.querySelector(".regen").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/compose", { thoughtId: draft.thoughtId, format: draft.result.best.draft.posts.length > 1 ? "thread" : undefined }); await refresh(); });
+    card.querySelector(".regen").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/compose", { thoughtId: draft.thoughtId, format: draft.format ?? (draft.result.best.draft.posts.length > 1 ? "thread" : undefined) }); await refresh(); });
     card.querySelector(".edit").onclick = () => { const ed = card.querySelector(".editor"); ed.style.display = "block"; ed.querySelector(".editText").value = best.draft.posts.join("\n\n---\n\n"); };
     card.querySelector(".cancelEdit").onclick = () => { card.querySelector(".editor").style.display = "none"; };
     card.querySelector(".saveEdit").onclick = (e) => busy(e.target, async () => { const posts = card.querySelector(".editText").value.split(/\n\s*---\s*\n/).map((p) => p.trim()).filter(Boolean); if (posts.length === 0) throw new Error("enter at least one post"); await api("PUT", `/api/drafts/${encodeURIComponent(draft.id)}/text`, { posts }); await refresh(); });
-    card.querySelector(".schedule").onclick = (e) => busy(e.target, async () => { const at = card.querySelector(".at").value.trim(); if (!at) throw new Error("when? e.g. 2026-12-02 09:00 America/Los_Angeles"); await api("POST", `/api/drafts/${draft.id}/schedule`, { at }); await refresh(); toast("scheduled"); });
-    card.querySelector(".postNow").onclick = (e) => busy(e.target, async () => { if (!confirm("Post this now? (dry run unless the deck was started with --live)")) return; const posted = await api("POST", `/api/drafts/${draft.id}/post`); await refresh(); toast(posted.urls && posted.urls.length ? posted.urls.join(" ") : "posted (dry run)"); });
-    card.querySelector(".discard").onclick = (e) => busy(e.target, async () => { await api("POST", `/api/drafts/${draft.id}/discard`); await refresh(); });
+    card.querySelector(".schedule").onclick = (e) => busy(e.target, async () => { const at = card.querySelector(".at").value.trim(); if (!at) throw new Error("when? e.g. 2026-12-02 09:00 America/Los_Angeles"); await api("POST", `/api/drafts/${encodeURIComponent(draft.id)}/schedule`, { at }); await refresh(); toast("scheduled"); });
+    card.querySelector(".postNow").onclick = (e) => busy(e.target, async () => { if (!confirm("Post this now? (dry run unless the deck was started with --live)")) return; const posted = await api("POST", `/api/drafts/${encodeURIComponent(draft.id)}/post`); await refresh(); toast(posted.urls && posted.urls.length ? posted.urls.join(" ") : "posted (dry run)"); });
+    card.querySelector(".discard").onclick = (e) => busy(e.target, async () => { await api("POST", `/api/drafts/${encodeURIComponent(draft.id)}/discard`); await refresh(); });
     list.appendChild(card);
   }
 }
@@ -213,12 +217,14 @@ function renderSchedule() {
       ${post.error ? `<div class="issue error">${esc(post.error)}</div>` : ""}
       ${post.status === "pending" ? '<div class="actions"><button class="danger cancel">Cancel</button></div>' : ""}`;
     const cancel = card.querySelector(".cancel");
-    if (cancel) cancel.onclick = (e) => busy(e.target, async () => { await api("POST", `/api/schedule/${post.id}/cancel`); await refresh(); });
+    if (cancel) cancel.onclick = (e) => busy(e.target, async () => { await api("POST", `/api/schedule/${encodeURIComponent(post.id)}/cancel`); await refresh(); });
     list.appendChild(card);
   }
 }
 
+let corpusSeq = 0;
 async function renderCorpus() {
+  const seq = ++corpusSeq;
   const s = state.corpus.stats;
   $("corpusCount").textContent = s.total;
   $("corpusStats").innerHTML = s.total === 0
@@ -227,9 +233,11 @@ async function renderCorpus() {
   const list = $("corpus"); list.innerHTML = "";
   if (s.total === 0) return;
   const corpus = await api("GET", "/api/corpus");
+  if (seq !== corpusSeq) return;
+  list.innerHTML = "";
   for (const post of corpus.posts.slice(0, 100)) {
     const card = document.createElement("div"); card.className = "card";
-    card.innerHTML = `<div class="text">${esc(post.text)}</div><div class="meta"><span>${post.likes} likes</span><span>${post.reposts} reposts</span><span>${when(post.createdAt)}</span>${post.isReply ? "<span>reply</span>" : ""}${post.isRepost ? "<span>repost</span>" : ""}</div>
+    card.innerHTML = `<div class="text">${esc(post.text)}</div><div class="meta"><span>${esc(post.likes)} likes</span><span>${esc(post.reposts)} reposts</span><span>${esc(when(post.createdAt))}</span>${post.isReply ? "<span>reply</span>" : ""}${post.isRepost ? "<span>repost</span>" : ""}</div>
       <div class="actions"><button class="asThought">Use as thought</button></div>`;
     card.querySelector(".asThought").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/thoughts", { text: post.text, context: `a past post with ${post.likes} likes; find the next idea in it` }); await refresh(); });
     list.appendChild(card);

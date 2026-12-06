@@ -15,7 +15,14 @@ import type {
   Stage,
   TweetSpec,
 } from "./Model.vibe"
-import { DEFAULT_STAGES, Draft as DraftSchema, gateFailures, Scorecard as ScorecardSchema, scoreOf } from "./Model.vibe"
+import {
+  DEFAULT_STAGES,
+  Draft as DraftSchema,
+  gateFailures,
+  Scorecard as ScorecardSchema,
+  scoreOf,
+  validateScorecard,
+} from "./Model.vibe"
 import {
   DEFAULT_PROMPTS,
   DRAFT_SCHEMA,
@@ -101,17 +108,26 @@ effect function askJudge(spec: TweetSpec, draft: Draft, prompts: PromptSet) {
     search: [],
     effort: "low",
   })
-  return Schema.decodeUnknownEffect(ScorecardSchema)(reply.json) catch effect (error) => {
+  const scorecard = Schema.decodeUnknownEffect(ScorecardSchema)(reply.json) catch effect (error) => {
     throw new ComposeError({ stage: "judge", reason: describeFailure(error) })
   }
+  const problem = validateScorecard(scorecard)
+  if (problem !== undefined) {
+    throw new ComposeError({ stage: "judge", reason: problem })
+  }
+  return scorecard
 }
 
-effect function askHumanize(spec: TweetSpec, candidate: Candidate, prompts: PromptSet) {
+effect function askHumanize(spec: TweetSpec, candidate: Candidate, prompts: PromptSet, includeLintFeedback: boolean) {
   const grok = try Grok
   const reply = try grok.complete({
     model: spec.model,
     system: humanizeSystem(spec, prompts),
-    user: humanizeUser(candidate.draft, candidate.scorecard, feedbackOf([candidate.lint])),
+    user: humanizeUser(
+      candidate.draft,
+      candidate.scorecard,
+      includeLintFeedback ? feedbackOf([candidate.lint]) : [],
+    ),
     schemaName: "rewrite",
     schema: HUMANIZE_SCHEMA,
     search: [],
@@ -123,24 +139,61 @@ effect function askHumanize(spec: TweetSpec, candidate: Candidate, prompts: Prom
 }
 
 function overallOf(candidate: Candidate): number {
-  return candidate.scorecard === undefined ? 0 : scoreOf(candidate.scorecard, "overall")
+  return candidate.scorecard === undefined ? 0 : (scoreOf(candidate.scorecard, "overall") ?? 0)
+}
+
+function lintErrors(candidate: Candidate): number {
+  return candidate.lint.issues.filter((issue) => issue.severity === "error").length
+}
+
+function compareScorecards(left: Candidate, right: Candidate): number {
+  const byOverall = overallOf(right) - overallOf(left)
+  if (byOverall !== 0) return byOverall
+  if (left.scorecard !== undefined && right.scorecard !== undefined) {
+    const bySlop = (scoreOf(left.scorecard, "slop") ?? 5) - (scoreOf(right.scorecard, "slop") ?? 5)
+    if (bySlop !== 0) return bySlop
+    return (scoreOf(right.scorecard, "specificity") ?? 0) - (scoreOf(left.scorecard, "specificity") ?? 0)
+  }
+  return 0
+}
+
+function compareRank(left: Candidate, right: Candidate): number {
+  const byErrors = lintErrors(left) - lintErrors(right)
+  if (byErrors !== 0) return byErrors
+  return compareScorecards(left, right)
 }
 
 // Best first: fewest lint errors, highest overall, least slop, most specific.
 export function rank(candidates: ReadonlyArray<Candidate>): ReadonlyArray<Candidate> {
-  const errors = (candidate: Candidate) => candidate.lint.issues.filter((issue) => issue.severity === "error").length
-  return [...candidates].sort((left, right) => {
-    const byErrors = errors(left) - errors(right)
-    if (byErrors !== 0) return byErrors
-    const byOverall = overallOf(right) - overallOf(left)
-    if (byOverall !== 0) return byOverall
-    if (left.scorecard !== undefined && right.scorecard !== undefined) {
-      const bySlop = scoreOf(left.scorecard, "slop") - scoreOf(right.scorecard, "slop")
-      if (bySlop !== 0) return bySlop
-      return scoreOf(right.scorecard, "specificity") - scoreOf(left.scorecard, "specificity")
-    }
-    return 0
-  })
+  return [...candidates].sort(compareRank)
+}
+
+function gateFailureCount(spec: TweetSpec, candidate: Candidate): number {
+  if (candidate.scorecard === undefined) return spec.rubric.gates.length
+  return gateFailures(spec.rubric, candidate.scorecard).length
+}
+
+// Compares two candidates by (lint.ok, rubricPassed, fewerGateFailures, rank).
+// Negative means `left` is better; zero means tied; positive means `right` is better.
+function compareCandidates(
+  spec: TweetSpec,
+  left: Candidate,
+  right: Candidate,
+  enforceLint: boolean,
+  enforceRubric: boolean,
+): number {
+  if (enforceLint && left.lint.ok !== right.lint.ok) {
+    return left.lint.ok ? -1 : 1
+  }
+  if (enforceRubric && (left.scorecard !== undefined || right.scorecard !== undefined)) {
+    const leftFailures = gateFailureCount(spec, left)
+    const rightFailures = gateFailureCount(spec, right)
+    const leftPassed = leftFailures === 0
+    const rightPassed = rightFailures === 0
+    if (leftPassed !== rightPassed) return leftPassed ? -1 : 1
+    if (leftFailures !== rightFailures) return leftFailures - rightFailures
+  }
+  return enforceLint ? compareRank(left, right) : compareScorecards(left, right)
 }
 
 function withLint(spec: TweetSpec, draft: Draft, scorecard?: Scorecard): Candidate {
@@ -153,6 +206,9 @@ export effect function compose(spec: TweetSpec, options: ComposeOptions = {}) {
   const prompts = options.prompts ?? DEFAULT_PROMPTS
   const stages = spec.stages ?? DEFAULT_STAGES
   const has = (stage: Stage) => stages.includes(stage)
+  if (!has("draft")) {
+    throw new ComposeError({ stage: "draft", reason: "The pipeline requires the draft stage." })
+  }
 
   // draft, with one retry when the linter rejects every candidate
   let candidates: ReadonlyArray<Candidate> = []
@@ -180,33 +236,21 @@ export effect function compose(spec: TweetSpec, options: ComposeOptions = {}) {
     judged = scored
   }
 
-  let best = rank(judged)[0]
+  let best = [...judged].sort((left, right) => compareCandidates(spec, left, right, has("lint"), has("judge")))[0]
   if (best === undefined) throw new ComposeError({ stage: "judge", reason: "Nothing survived judging." })
 
   // humanize the winner and keep the rewrite only if it is at least as good
+  // by (lint.ok, rubricPassed, fewerGateFailures, rank)
   if (has("humanize")) {
-    const rewritten = try askHumanize(spec, best, prompts)
-    if (rewritten.posts.length === best.draft.posts.length) {
+    const rewritten = try askHumanize(spec, best, prompts, has("lint"))
+    if (
+      rewritten.posts.length === best.draft.posts.length
+      && rewritten.posts.every((post) => post.trim() !== "")
+    ) {
       const scorecard = has("judge") ? try askJudge(spec, rewritten, prompts) : undefined
       const candidate = withLint(spec, rewritten, scorecard)
-      const bestFailures = has("gate") && best.scorecard !== undefined
-        ? gateFailures(spec.rubric, best.scorecard).length
-        : 0
-      const candidateFailures = has("gate") && candidate.scorecard !== undefined
-        ? gateFailures(spec.rubric, candidate.scorecard).length
-        : 0
-      const scoreNotWorse = !has("judge") || (
-        candidateFailures <= bestFailures
-        && (
-          overallOf(candidate) > overallOf(best)
-          || (
-            overallOf(candidate) === overallOf(best)
-            && (candidate.scorecard === undefined || best.scorecard === undefined
-              || scoreOf(candidate.scorecard, "slop") <= scoreOf(best.scorecard, "slop"))
-          )
-        )
-      )
-      const improved = candidate.lint.ok && scoreNotWorse
+      const passesLint = !has("lint") || candidate.lint.ok
+      const improved = passesLint && compareCandidates(spec, candidate, best, has("lint"), has("judge")) <= 0
       if (improved) {
         judged = [candidate, ...judged]
         best = candidate
@@ -215,11 +259,13 @@ export effect function compose(spec: TweetSpec, options: ComposeOptions = {}) {
   }
 
   // gate
-  const failures: ReadonlyArray<GateFailure> = has("gate") && best.scorecard !== undefined
-    ? gateFailures(spec.rubric, best.scorecard)
+  const failures: ReadonlyArray<GateFailure> = has("gate")
+    ? best.scorecard !== undefined
+      ? gateFailures(spec.rubric, best.scorecard)
+      : spec.rubric.gates.map((gate) => ({ dimension: gate.dimension, op: gate.op, wanted: gate.value, got: 0 }))
     : []
-  const passed = best.lint.ok && failures.length === 0
-    && (!has("gate") || !has("judge") || best.scorecard !== undefined)
+  const lintPassed = !has("lint") || best.lint.ok
+  const passed = lintPassed && failures.length === 0
   const others = judged.filter((candidate) => candidate !== best)
   const rejected = candidates.filter((candidate) => !judged.some((scored) => scored.draft === candidate.draft))
   return {

@@ -45,6 +45,10 @@ export effect function main() {
 }
 `
 
+effect function expectSyntaxError(source: string) {
+  return try Effect.flip(lower(source))
+}
+
 it.effect("lowers every form to a typed constant on its own line", effect () => {
   const result = try lower(PROGRAM)
   const lines = result.code.split("\n")
@@ -121,31 +125,281 @@ it.effect("honours the runtime import option and export policy", effect () => {
 })
 
 it.effect("reports syntax errors with the source line", effect () => {
-  const failed = try exit(lower("voice V {\n  about \"x\"\n  colour \"blue\"\n}\n"))
-  const missing = try exit(lower("\n\ntweet T from X {\n  voice W\n"))
-  const badDimension = try exit(lower("rubric R {\n  vibes >= 4\n}\n"))
+  const failed = try expectSyntaxError("voice V {\n  about \"x\"\n  colour \"blue\"\n}\n")
+  const missing = try expectSyntaxError("\n\ntweet T from X {\n  voice W\n")
+  const badDimension = try expectSyntaxError("rubric R {\n  vibes >= 4\n}\n")
   try Effect.try(() => {
-    assert.ok(Exit.isFailure(failed))
-    if (Exit.isFailure(failed)) {
-      const error = Cause.squash(failed.cause)
-      assert.ok(error instanceof TweetSyntaxError)
-      if (error instanceof TweetSyntaxError) {
-        assert.strictEqual(error.line, 3)
-        assert.ok(error.message.includes("colour"))
-      }
-    }
-    assert.ok(Exit.isFailure(missing))
-    if (Exit.isFailure(missing)) {
-      const error = Cause.squash(missing.cause)
-      assert.ok(error instanceof TweetSyntaxError)
-      if (error instanceof TweetSyntaxError) assert.strictEqual(error.line, 3)
-    }
-    assert.ok(Exit.isFailure(badDimension))
-    if (Exit.isFailure(badDimension)) {
-      const error = Cause.squash(badDimension.cause)
-      assert.ok(error instanceof TweetSyntaxError)
-      if (error instanceof TweetSyntaxError) assert.strictEqual(error.line, 2)
-    }
+    assert.ok(failed instanceof TweetSyntaxError)
+    assert.strictEqual(failed.line, 3)
+    assert.ok(failed.message.includes("colour"))
+    assert.ok(missing instanceof TweetSyntaxError)
+    assert.strictEqual(missing.line, 3)
+    assert.ok(badDimension instanceof TweetSyntaxError)
+    assert.strictEqual(badDimension.line, 2)
+  })
+})
+
+it.effect("skips strings, template literals and comments in the outer scanner", effect () => {
+  const source = [
+    "const openBrace = \"{\"",
+    "const singleBrace = '{'",
+    "// a comment with an unmatched {",
+    "/*",
+    "voice InBlockComment {",
+    "  about \"should not lower\"",
+    "}",
+    "*/",
+    "const tpl = `",
+    "voice InTemplate {",
+    "  about \"${(() => { return `thought Nested \"nope\"` })()}\"",
+    "}",
+    "`",
+    "voice Real {",
+    "  about \"actually lowers\"",
+    "}",
+    "",
+  ].join("\n")
+  const result = try lower(source)
+  try Effect.try(() => {
+    assert.deepStrictEqual(
+      result.declarations.map((declaration) => `${declaration.kind}:${declaration.name}@${declaration.line}`),
+      ["voice:Real@14"],
+    )
+    assert.ok(result.code.includes("voice InBlockComment {"))
+    assert.ok(result.code.includes("voice InTemplate {"))
+    assert.ok(result.code.includes("export const Real: Voice ="))
+  })
+})
+
+it.effect("only commits to lowering when header is followed by {, from or a string", effect () => {
+  const source = [
+    "thought foo = 1",
+    "voice bar = () => 2",
+    "schedule run + 1",
+    "",
+  ].join("\n")
+  const result = try lower(source)
+  try Effect.try(() => {
+    assert.strictEqual(result.code, source)
+    assert.deepStrictEqual(result.declarations, [])
+  })
+})
+
+it.effect("handles escaped quotes, single/backtick strings and multi-line inline headers", effect () => {
+  const source = [
+    "thought Escaped \"he said \\\"hi\\\"\\nand\\tleft\\\\done\"",
+    "thought Single 'it\\'s fine'",
+    "thought Multi `line one",
+    "line two`",
+    "tweet MultiTweet `hook one",
+    "hook two` {",
+    "  max 200",
+    "}",
+    "thought WithComment \"ok\" // trailing comment",
+    "",
+  ].join("\n")
+  const result = try lower(source)
+  const lines = result.code.split("\n")
+  try Effect.try(() => {
+    assert.strictEqual(
+      lines[0],
+      "export const Escaped: Thought = { name: \"Escaped\", text: \"he said \\\"hi\\\"\\nand\\tleft\\\\done\" }",
+    )
+    assert.strictEqual(lines[1], "export const Single: Thought = { name: \"Single\", text: \"it's fine\" }")
+    assert.strictEqual(lines[2], "export const Multi: Thought = { name: \"Multi\", text: \"line one\\nline two\" }")
+    assert.strictEqual(lines[3], "")
+    assert.ok(lines[4]?.startsWith("export const MultiTweet: TweetSpec ="))
+    assert.strictEqual(
+      lines[8],
+      "export const WithComment: Thought = { name: \"WithComment\", text: \"ok\" } // trailing comment",
+    )
+    assert.deepStrictEqual(
+      result.declarations.map((declaration) => `${declaration.name}@${declaration.line}`),
+      ["Escaped@1", "Single@2", "Multi@3", "MultiTweet@5", "WithComment@9"],
+    )
+  })
+})
+
+it.effect("reports accurate body error line after a multi-line inline header", effect () => {
+  const err = try expectSyntaxError("tweet T `line 1\nline 2` {\n  bogus 1\n}\n")
+  try Effect.try(() => {
+    assert.strictEqual(err.line, 3)
+  })
+})
+
+it.effect("rejects invalid inline string headers and trailing garbage", effect () => {
+  const onVoice = try expectSyntaxError("voice V \"nope\" {\n  about \"x\"\n}\n")
+  const onRubric = try expectSyntaxError("rubric R \"nope\" {\n  slop <= 1\n}\n")
+  const onSchedule = try expectSyntaxError("schedule S \"nope\" {\n  post T\n  at \"2026-12-02T17:00:00Z\"\n}\n")
+  const bareTweet = try expectSyntaxError("tweet T \"no body\"\n")
+  const bareThread = try expectSyntaxError("thread T \"no body\"\n")
+  const garbage = try expectSyntaxError("thought T \"hi\" extra\n")
+  try Effect.try(() => {
+    assert.strictEqual(onVoice.line, 1)
+    assert.strictEqual(onRubric.line, 1)
+    assert.strictEqual(onSchedule.line, 1)
+    assert.strictEqual(bareTweet.line, 1)
+    assert.strictEqual(bareThread.line, 1)
+    assert.strictEqual(garbage.line, 1)
+  })
+})
+
+it.effect("handles escapes, multi-line strings and unterminated strings in bodies and closingBrace", effect () => {
+  const result = try lower("thought T {\n  \"a\\rb\\bc\\f\\n\\t\\\"'\"\n}\n")
+  const badAfterMultiline = try expectSyntaxError("voice V {\n  about \"line 1\nline 2\"\n  unknown \"x\"\n}\n")
+  const badAfterComment = try expectSyntaxError(
+    "voice V {\n  /* line 2\n     line 3 */\n  about \"x\"\n  unknown \"y\"\n}\n",
+  )
+  const escapedBrace = try lower("thought T {\n  \"quote \\\" } inside\"\n}\n")
+  const unterminated = try expectSyntaxError("voice V {\n  about \"unterminated }\n}\n")
+  try Effect.try(() => {
+    assert.ok(result.code.includes("\"a\\rb\\bc\\f\\n\\t\\\"'\""))
+    assert.strictEqual(badAfterMultiline.line, 4)
+    assert.strictEqual(badAfterComment.line, 5)
+    assert.ok(escapedBrace.code.includes("\"quote \\\" } inside\""))
+    assert.strictEqual(unterminated.line, 2)
+    assert.ok(unterminated.message.includes("Unterminated string"))
+  })
+})
+
+it.effect("enforces strict statement arguments, identifier rules and numeric ranges", effect () => {
+  const extraString = try expectSyntaxError("voice V {\n  about \"x\" \"y\"\n}\n")
+  const extraToken = try expectSyntaxError("voice V {\n  about \"x\" 123\n}\n")
+  const bareNever = try expectSyntaxError("voice V {\n  about \"x\"\n  never\n}\n")
+  const bareExample = try expectSyntaxError("voice V {\n  about \"x\"\n  example\n}\n")
+  const quotedSearch = try expectSyntaxError("tweet T \"hi\" {\n  search \"x\"\n}\n")
+  const quotedStages = try expectSyntaxError("tweet T \"hi\" {\n  stages \"draft\"\n}\n")
+  const badVoiceDecl = try expectSyntaxError("voice Foo-Bar {\n  about \"x\"\n}\n")
+  const badVoiceRef = try expectSyntaxError("tweet T \"hi\" {\n  voice Foo-Bar\n}\n")
+  const badRubricRef = try expectSyntaxError("tweet T \"hi\" {\n  rubric Foo.Bar\n}\n")
+  const badMax = try expectSyntaxError("tweet T \"hi\" {\n  max 0\n}\n")
+  const floatVariants = try expectSyntaxError("tweet T \"hi\" {\n  variants 2.5\n}\n")
+  const negPosts = try expectSyntaxError("thread T \"hi\" {\n  posts -1\n}\n")
+  const emptyRubric = try expectSyntaxError("rubric R {}\n")
+  const highGate = try expectSyntaxError("rubric R {\n  overall >= 6\n}\n")
+  const lowGate = try expectSyntaxError("rubric R {\n  slop <= 0\n}\n")
+  const emptyVoice = try expectSyntaxError("\n\nvoice V {}\n")
+  const emptyThought = try expectSyntaxError("\nthought T {}\n")
+  const emptySchedule = try expectSyntaxError("\n\n\nschedule S {}\n")
+  try Effect.try(() => {
+    assert.strictEqual(extraString.line, 2)
+    assert.strictEqual(extraToken.line, 2)
+    assert.strictEqual(bareNever.line, 3)
+    assert.strictEqual(bareExample.line, 3)
+    assert.ok(quotedSearch.message.includes("unquoted"))
+    assert.ok(quotedStages.message.includes("unquoted"))
+    assert.strictEqual(badVoiceDecl.line, 1)
+    assert.strictEqual(badVoiceRef.line, 2)
+    assert.strictEqual(badRubricRef.line, 2)
+    assert.strictEqual(badMax.line, 2)
+    assert.strictEqual(floatVariants.line, 2)
+    assert.strictEqual(negPosts.line, 2)
+    assert.strictEqual(emptyRubric.line, 1)
+    assert.strictEqual(highGate.line, 2)
+    assert.strictEqual(lowGate.line, 2)
+    assert.strictEqual(emptyVoice.line, 3)
+    assert.strictEqual(emptyThought.line, 2)
+    assert.strictEqual(emptySchedule.line, 4)
+  })
+})
+
+it.effect("does not emit default runtime imports when default names only appear inside strings", effect () => {
+  const source = [
+    "voice Custom {",
+    "  about \"custom\"",
+    "}",
+    "rubric CustomRubric {",
+    "  overall >= 4",
+    "}",
+    "tweet T \"voice: DEFAULT_VOICE rubric: DEFAULT_RUBRIC model: DEFAULT_MODEL\" {",
+    "  voice Custom",
+    "  rubric CustomRubric",
+    "  model \"grok-4.3\"",
+    "}",
+    "",
+  ].join("\n")
+  const result = try lower(source)
+  try Effect.try(() => {
+    assert.ok(!result.code.includes("import { DEFAULT_"))
+    assert.ok(result.code.includes("import type { Rubric, TweetSpec, Voice }"))
+  })
+})
+
+it.effect("scans regex literals vs division in pass-through code and template expressions", effect () => {
+  const source = [
+    "const braceRe = /{/g",
+    "const classRe = /[/]{\"/g",
+    "const commentLikeRe = /\\/\\*/g",
+    "const ratio = a / b / c",
+    "const parenDiv = (a + b) / 2",
+    "const tpl = `${value.replace(/}/g, \"\").replace(/`/g, \"\")}`",
+    "const fn = () => { return /{/g }",
+    "voice AfterRegex {",
+    "  about \"still lowers at depth 0\"",
+    "}",
+    "",
+  ].join("\n")
+  const result = try lower(source)
+  try Effect.try(() => {
+    assert.deepStrictEqual(
+      result.declarations.map((declaration) => `${declaration.kind}:${declaration.name}@${declaration.line}`),
+      ["voice:AfterRegex@8"],
+    )
+    assert.ok(result.code.includes("const braceRe = /{/g"))
+    assert.ok(result.code.includes("const ratio = a / b / c"))
+    assert.ok(result.code.includes("export const AfterRegex: Voice ="))
+  })
+})
+
+it.effect("decodes hex, unicode and CRLF line-continuation escapes and allows trailing semicolon", effect () => {
+  const source = [
+    "thought Esc \"\\x41\\u2014\\u{1F525}\\0\\v\";",
+    "thought Cont \"hello\\\r\nworld\" // ok",
+    "",
+  ].join("\n")
+  const result = try lower(source)
+  const badHex = try expectSyntaxError("thought Bad \"\\xZZ\"\n")
+  const badUnicode = try expectSyntaxError("thought Bad \"\\u123\"\n")
+  const badRange = try expectSyntaxError("thought Bad \"\\u{110000}\"\n")
+  try Effect.try(() => {
+    assert.ok(result.code.includes("text: \"A—🔥\\u0000\\u000b\" };"))
+    assert.ok(result.code.includes("text: \"helloworld\" }\n // ok"))
+    assert.strictEqual(badHex.line, 1)
+    assert.strictEqual(badUnicode.line, 1)
+    assert.strictEqual(badRange.line, 1)
+  })
+})
+
+it.effect("rejects duplicate keys, duplicate declarations, reserved words, empty models and import collisions", effect () => {
+  const dupAbout = try expectSyntaxError("voice V {\n  about \"a\"\n  about \"b\"\n}\n")
+  const dupThoughtText = try expectSyntaxError("thought T \"inline\" {\n  text \"body\"\n}\n")
+  const dupGate = try expectSyntaxError("rubric R {\n  hook >= 3\n  hook >= 4\n}\n")
+  const dupModel = try expectSyntaxError("tweet T \"hi\" {\n  model \"grok-4.7\"\n  model \"grok-4.3\"\n}\n")
+  const emptyModel = try expectSyntaxError("tweet T \"hi\" {\n  model \"   \"\n}\n")
+  const dupSchedulePost = try expectSyntaxError(
+    "schedule S {\n  post A\n  tweet B\n  at \"2026-12-02T17:00:00Z\"\n}\n",
+  )
+  const dupDecl = try expectSyntaxError("thought Same \"one\"\ntweet Same from Same {\n  max 200\n}\n")
+  const reservedDecl = try expectSyntaxError("voice class {\n  about \"nope\"\n}\n")
+  const reservedRef = try expectSyntaxError("tweet T from return {\n  max 200\n}\n")
+  const runtimeCollision = try expectSyntaxError("voice Voice {\n  about \"collides\"\n}\n")
+  const bareKeyless = try expectSyntaxError("voice V {\n  about \"ok\"\n  \"stray\"\n}\n")
+  const rangeRubric = try lower("rubric Band {\n  slop >= 1\n  slop <= 2\n}\n")
+  try Effect.try(() => {
+    assert.strictEqual(dupAbout.line, 3)
+    assert.strictEqual(dupThoughtText.line, 2)
+    assert.strictEqual(dupGate.line, 3)
+    assert.strictEqual(dupModel.line, 3)
+    assert.strictEqual(emptyModel.line, 2)
+    assert.strictEqual(dupSchedulePost.line, 3)
+    assert.strictEqual(dupDecl.line, 2)
+    assert.strictEqual(reservedDecl.line, 1)
+    assert.strictEqual(reservedRef.line, 1)
+    assert.strictEqual(runtimeCollision.line, 1)
+    assert.ok(runtimeCollision.message.includes("collides"))
+    assert.strictEqual(bareKeyless.line, 3)
+    assert.ok(!bareKeyless.message.includes("``"))
+    assert.strictEqual(rangeRubric.declarations.length, 1)
   })
 })
 

@@ -1,5 +1,16 @@
 import { assert, it } from "@effect/vitest"
-import { flagBoolean, flagList, flagNumber, flagString, parseArgs } from "./Args.vibe"
+import {
+  flagBoolean,
+  FlagError,
+  flagList,
+  flagNumber,
+  flagOptionalString,
+  flagPort,
+  flagPositiveInt,
+  flagPositiveNumber,
+  flagString,
+  parseArgs,
+} from "./Args.vibe"
 
 it.effect("parses commands, flags and positionals", effect () => {
   const parsed = parseArgs([
@@ -47,5 +58,70 @@ it.effect("rejects blank or non-numeric values in flagNumber and parses subcomma
     assert.strictEqual(flagNumber(parsed, "every"), undefined)
     assert.strictEqual(flagNumber(parsed, "variants"), undefined)
     assert.strictEqual(flagBoolean(parsed, "help"), true)
+  })
+})
+
+it.effect("never swallows the following positional after known boolean flags", effect () => {
+  const postLive = parseArgs(["post", "--live", "hello world"])
+  const draftLong = parseArgs(["draft", "--long", "a long thought"])
+  const lintLinks = parseArgs(["lint", "--allow-links", "https://example.com"])
+  const runSchedule = parseArgs(["run", "--schedule", "file.tweet"])
+  const postForce = parseArgs(["post", "--force", "override text"])
+  const explicitFalse = parseArgs(["post", "--live=false", "dry run text"])
+  try Effect.try(() => {
+    assert.strictEqual(flagBoolean(postLive, "live"), true)
+    assert.deepStrictEqual(postLive.positionals, ["hello world"])
+    assert.strictEqual(flagBoolean(draftLong, "long"), true)
+    assert.deepStrictEqual(draftLong.positionals, ["a long thought"])
+    assert.strictEqual(flagBoolean(lintLinks, "allow-links"), true)
+    assert.deepStrictEqual(lintLinks.positionals, ["https://example.com"])
+    assert.strictEqual(flagBoolean(runSchedule, "schedule"), true)
+    assert.deepStrictEqual(runSchedule.positionals, ["file.tweet"])
+    assert.strictEqual(flagBoolean(postForce, "force"), true)
+    assert.deepStrictEqual(postForce.positionals, ["override text"])
+    assert.strictEqual(flagBoolean(explicitFalse, "live"), false)
+    assert.deepStrictEqual(explicitFalse.positionals, ["dry run text"])
+  })
+})
+
+it.effect("validates positive integers, numbers and ports", effect () => {
+  const ok = parseArgs(["daemon", "--every", "0.5", "--variants", "6", "--port", "4040"])
+  const every = try flagPositiveNumber(ok, "every")
+  const variants = try flagPositiveInt(ok, "variants")
+  const port = try flagPort(ok, "port")
+  const missing = try flagPositiveInt(ok, "max")
+
+  const badZero = try exit(flagPositiveInt(parseArgs(["draft", "--variants", "0", "hi"]), "variants"))
+  const badNan = try exit(flagPositiveInt(parseArgs(["draft", "--variants", "abc", "hi"]), "variants"))
+  const badFloat = try exit(flagPositiveInt(parseArgs(["draft", "--variants", "2.5", "hi"]), "variants"))
+  const badEvery = try exit(flagPositiveNumber(parseArgs(["daemon", "--every", "0"]), "every"))
+  const badPort = try exit(flagPort(parseArgs(["deck", "--port", "70000"]), "port"))
+
+  try Effect.try(() => {
+    assert.strictEqual(every, 0.5)
+    assert.strictEqual(variants, 6)
+    assert.strictEqual(port, 4040)
+    assert.strictEqual(missing, undefined)
+    assert.strictEqual(flagNumber(parseArgs(["draft", "--max="]), "max"), undefined)
+    for (const outcome of [badZero, badNan, badFloat, badEvery, badPort]) {
+      assert.strictEqual(Exit.isFailure(outcome), true)
+      if (Exit.isFailure(outcome)) assert.ok(Cause.squash(outcome.cause) instanceof FlagError)
+    }
+  })
+})
+
+it.effect("flagOptionalString rejects missing or empty values instead of silently falling back", effect () => {
+  const present = try flagOptionalString(parseArgs(["publish-due", "--store", "custom.json"]), "store")
+  const absent = try flagOptionalString(parseArgs(["publish-due"]), "store")
+  const bareBeforeFlag = try exit(flagOptionalString(parseArgs(["publish-due", "--store", "--live"]), "store"))
+  const bareAtEnd = try exit(flagOptionalString(parseArgs(["draft", "hi", "--model"]), "model"))
+  const emptyEquals = try exit(flagOptionalString(parseArgs(["publish-due", "--store="]), "store"))
+  try Effect.try(() => {
+    assert.strictEqual(present, "custom.json")
+    assert.strictEqual(absent, undefined)
+    for (const outcome of [bareBeforeFlag, bareAtEnd, emptyEquals]) {
+      assert.strictEqual(Exit.isFailure(outcome), true)
+      if (Exit.isFailure(outcome)) assert.ok(Cause.squash(outcome.cause) instanceof FlagError)
+    }
   })
 })

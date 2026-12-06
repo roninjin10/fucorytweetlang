@@ -1,0 +1,97 @@
+import { assert, it } from "@effect/vitest"
+import type { Scorecard } from "./Model.vibe"
+import { DEFAULT_RUBRIC, gateFailures, scoreOf, validateScorecard } from "./Model.vibe"
+
+function check(name: string, run: () => void) {
+  it.effect(name, effect () => {
+    try Effect.try(run)
+  })
+}
+
+const fullCard: Scorecard = {
+  scores: [
+    { dimension: "specificity", score: 4, note: "" },
+    { dimension: "hook", score: 4, note: "" },
+    { dimension: "insight", score: 4, note: "" },
+    { dimension: "voice", score: 4, note: "" },
+    { dimension: "clarity", score: 4, note: "" },
+    { dimension: "slop", score: 1, note: "" },
+    { dimension: "overall", score: 4, note: "" },
+  ],
+  verdict: "publish",
+  strongestLine: "line",
+  fix: "",
+}
+
+check("scoreOf returns the score when present once and undefined when missing or duplicated", () => {
+  assert.strictEqual(scoreOf(fullCard, "slop"), 1)
+  assert.strictEqual(scoreOf(fullCard, "overall"), 4)
+
+  const missingSlop: Scorecard = {
+    ...fullCard,
+    scores: fullCard.scores.filter((entry) => entry.dimension !== "slop"),
+  }
+  assert.strictEqual(scoreOf(missingSlop, "slop"), undefined)
+
+  const duplicateSlop: Scorecard = {
+    ...fullCard,
+    scores: [...fullCard.scores, { dimension: "slop", score: 5, note: "dup" }],
+  }
+  assert.strictEqual(scoreOf(duplicateSlop, "slop"), undefined)
+})
+
+check("gateFailures fails when a required dimension like slop is missing", () => {
+  assert.deepStrictEqual(gateFailures(DEFAULT_RUBRIC, fullCard), [])
+
+  const missingSlop: Scorecard = {
+    ...fullCard,
+    scores: fullCard.scores.filter((entry) => entry.dimension !== "slop"),
+  }
+  const failures = gateFailures(DEFAULT_RUBRIC, missingSlop)
+  assert.strictEqual(failures.length, 1)
+  assert.strictEqual(failures[0]?.dimension, "slop")
+  assert.strictEqual(failures[0]?.op, "<=")
+  assert.strictEqual(failures[0]?.wanted, 1)
+})
+
+check("gateFailures fails when a dimension is duplicated or out of 1..5 bounds", () => {
+  const duplicateSlop: Scorecard = {
+    ...fullCard,
+    scores: [...fullCard.scores, { dimension: "slop", score: 4, note: "" }],
+  }
+  assert.ok(gateFailures(DEFAULT_RUBRIC, duplicateSlop).some((failure) => failure.dimension === "slop"))
+
+  const outOfRange: Scorecard = {
+    ...fullCard,
+    scores: fullCard.scores.map((entry) => (entry.dimension === "slop" ? { ...entry, score: 0 } : entry)),
+  }
+  assert.ok(gateFailures(DEFAULT_RUBRIC, outOfRange).some((failure) => failure.dimension === "slop"))
+
+  const tooHigh: Scorecard = {
+    ...fullCard,
+    scores: fullCard.scores.map((entry) => (entry.dimension === "overall" ? { ...entry, score: 6 } : entry)),
+  }
+  assert.ok(gateFailures(DEFAULT_RUBRIC, tooHigh).some((failure) => failure.dimension === "overall"))
+})
+
+check("validateScorecard rejects duplicate dimensions and out-of-range scores", () => {
+  assert.strictEqual(validateScorecard(fullCard), undefined)
+
+  const dup: Scorecard = {
+    ...fullCard,
+    scores: [...fullCard.scores, { dimension: "hook", score: 3, note: "" }],
+  }
+  assert.ok(validateScorecard(dup)?.includes("Duplicate"))
+
+  const low: Scorecard = {
+    ...fullCard,
+    scores: fullCard.scores.map((entry) => (entry.dimension === "hook" ? { ...entry, score: 0 } : entry)),
+  }
+  assert.ok(validateScorecard(low)?.includes("between 1 and 5"))
+
+  const high: Scorecard = {
+    ...fullCard,
+    scores: fullCard.scores.map((entry) => (entry.dimension === "overall" ? { ...entry, score: 5.5 } : entry)),
+  }
+  assert.ok(validateScorecard(high)?.includes("between 1 and 5"))
+})

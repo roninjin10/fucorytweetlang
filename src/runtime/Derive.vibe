@@ -6,6 +6,7 @@ import type { Post } from "./Corpus.vibe"
 import { exemplary, topExamples } from "./Corpus.vibe"
 import { Grok, GrokError } from "./Grok.vibe"
 import type { Voice } from "./Model.vibe"
+import { DEFAULT_MODEL } from "./Model.vibe"
 
 export error DeriveError {
   reason: string
@@ -56,7 +57,7 @@ export effect function deriveVoice(base: Voice, posts: ReadonlyArray<Post>, opti
   }
   const grok = try Grok
   const reply = try grok.complete({
-    model: options.model ?? "grok-4.7",
+    model: options.model ?? DEFAULT_MODEL,
     system: DERIVE_SYSTEM,
     user: [
       `Writer: ${base.name}${base.handle === undefined ? "" : ` (${base.handle})`}.`,

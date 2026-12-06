@@ -36,7 +36,61 @@ export interface LowerOptions {
 
 export const KEYWORDS: ReadonlyArray<DeclarationKind> = ["voice", "thought", "rubric", "tweet", "thread", "schedule"]
 
-const HEADER = /^([ \t]*)(export[ \t]+)?(voice|thought|rubric|tweet|thread|schedule)[ \t]+([A-Za-z_$][\w$]*)[ \t]*/
+const HEADER = /^([ \t]*)(export[ \t]+)?(voice|thought|rubric|tweet|thread|schedule)[ \t]+([A-Za-z_$][\w$.-]*)[ \t]*/
+const VALID_IDENT = /^[A-Za-z_$][\w$]*$/
+
+const RESERVED_WORDS: ReadonlySet<string> = new Set([
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "implements",
+  "import",
+  "in",
+  "instanceof",
+  "interface",
+  "let",
+  "new",
+  "null",
+  "package",
+  "private",
+  "protected",
+  "public",
+  "return",
+  "static",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+])
+
+function isValidIdentifier(name: string): boolean {
+  return VALID_IDENT.test(name) && !RESERVED_WORDS.has(name)
+}
 
 // --- tokens -----------------------------------------------------------------
 
@@ -49,7 +103,9 @@ type Token =
 
 function quote(text: string): string {
   let out = "\""
-  for (const character of text) {
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index] ?? ""
+    const code = text.charCodeAt(index)
     switch (character) {
       case "\\":
         out += "\\\\"
@@ -66,6 +122,12 @@ function quote(text: string): string {
       case "\t":
         out += "\\t"
         break
+      case "\b":
+        out += "\\b"
+        break
+      case "\f":
+        out += "\\f"
+        break
       case "\u2028":
         out += "\\u2028"
         break
@@ -73,7 +135,11 @@ function quote(text: string): string {
         out += "\\u2029"
         break
       default:
-        out += character
+        if (code < 0x20) {
+          out += `\\u${code.toString(16).padStart(4, "0")}`
+        } else {
+          out += character
+        }
     }
   }
   return out + "\""
@@ -89,6 +155,127 @@ function isWordPart(character: string): boolean {
 
 function isDigit(character: string): boolean {
   return /[0-9]/.test(character)
+}
+
+function isQuote(character: string): boolean {
+  return character === "\"" || character === "'" || character === "`"
+}
+
+// Parses a quoted string starting at `start` (which must be `"`, `'` or `` ` ``).
+effect function readStringLiteral(source: string, start: number, startLine: number) {
+  const open = source[start] ?? ""
+  let value = ""
+  let cursor = start + 1
+  let line = startLine
+  while (cursor < source.length) {
+    const current = source[cursor] ?? ""
+    if (current === "\\") {
+      if (cursor + 1 >= source.length) {
+        throw new TweetSyntaxError({ line: startLine, message: "Unterminated string." })
+      }
+      const escaped = source[cursor + 1] ?? ""
+      switch (escaped) {
+        case "n":
+          value += "\n"
+          cursor += 2
+          break
+        case "t":
+          value += "\t"
+          cursor += 2
+          break
+        case "r":
+          value += "\r"
+          cursor += 2
+          break
+        case "b":
+          value += "\b"
+          cursor += 2
+          break
+        case "f":
+          value += "\f"
+          cursor += 2
+          break
+        case "v":
+          value += "\v"
+          cursor += 2
+          break
+        case "0":
+          value += "\0"
+          cursor += 2
+          break
+        case "\\":
+          value += "\\"
+          cursor += 2
+          break
+        case "\"":
+          value += "\""
+          cursor += 2
+          break
+        case "'":
+          value += "'"
+          cursor += 2
+          break
+        case "`":
+          value += "`"
+          cursor += 2
+          break
+        case "x": {
+          const hex = source.slice(cursor + 2, cursor + 4)
+          if (!/^[0-9a-fA-F]{2}$/.test(hex)) {
+            throw new TweetSyntaxError({ line, message: `Invalid hex escape \\x${hex}.` })
+          }
+          value += String.fromCharCode(Number.parseInt(hex, 16))
+          cursor += 4
+          break
+        }
+        case "u": {
+          if (source[cursor + 2] === "{") {
+            const close = source.indexOf("}", cursor + 3)
+            if (close === -1) {
+              throw new TweetSyntaxError({ line, message: "Unterminated Unicode escape." })
+            }
+            const hex = source.slice(cursor + 3, close)
+            if (!/^[0-9a-fA-F]{1,6}$/.test(hex)) {
+              throw new TweetSyntaxError({ line, message: `Invalid Unicode escape \\u{${hex}}.` })
+            }
+            const codePoint = Number.parseInt(hex, 16)
+            if (codePoint > 0x10ffff) {
+              throw new TweetSyntaxError({ line, message: `Unicode code point out of range: \\u{${hex}}.` })
+            }
+            value += String.fromCodePoint(codePoint)
+            cursor = close + 1
+          } else {
+            const hex = source.slice(cursor + 2, cursor + 6)
+            if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+              throw new TweetSyntaxError({ line, message: `Invalid Unicode escape \\u${hex}.` })
+            }
+            value += String.fromCharCode(Number.parseInt(hex, 16))
+            cursor += 6
+          }
+          break
+        }
+        case "\n":
+          line += 1
+          cursor += 2
+          break
+        case "\r":
+          line += 1
+          cursor += source[cursor + 2] === "\n" ? 3 : 2
+          break
+        default:
+          value += escaped
+          cursor += 2
+      }
+      continue
+    }
+    if (current === open) {
+      return { value, end: cursor + 1, endLine: line }
+    }
+    if (current === "\n") line += 1
+    value += current
+    cursor += 1
+  }
+  throw new TweetSyntaxError({ line: startLine, message: "Unterminated string." })
 }
 
 // Tokenizes a declaration body. Statements end at a newline or `;`.
@@ -117,32 +304,14 @@ effect function tokenize(body: string, startLine: number) {
     } else if (character === "/" && body[index + 1] === "*") {
       const close = body.indexOf("*/", index + 2)
       if (close === -1) throw new TweetSyntaxError({ line, message: "Unterminated comment." })
-      for (const inner of body.slice(index, close + 2)) if (inner === "\n") line += 1
+      line += countLines(body.slice(index, close + 2))
       index = close + 2
-    } else if (character === "\"" || character === "'" || character === "`") {
-      const open = character
-      let value = ""
-      let cursor = index + 1
-      let closed = false
-      while (cursor < body.length) {
-        const current = body[cursor] ?? ""
-        if (current === "\\") {
-          const escaped = body[cursor + 1] ?? ""
-          value += escaped === "n" ? "\n" : escaped === "t" ? "\t" : escaped === "r" ? "\r" : escaped
-          cursor += 2
-          continue
-        }
-        if (current === open) {
-          closed = true
-          break
-        }
-        if (current === "\n") line += 1
-        value += current
-        cursor += 1
-      }
-      if (!closed) throw new TweetSyntaxError({ line, message: "Unterminated string." })
-      push({ kind: "string", value, line })
-      index = cursor + 1
+    } else if (isQuote(character)) {
+      const tokenLine = line
+      const parsed = try readStringLiteral(body, index, tokenLine)
+      push({ kind: "string", value: parsed.value, line: tokenLine })
+      line = parsed.endLine
+      index = parsed.end
     } else if (isDigit(character) || (character === "-" && isDigit(body[index + 1] ?? ""))) {
       let cursor = index + 1
       while (cursor < body.length && /[0-9._]/.test(body[cursor] ?? "")) cursor += 1
@@ -199,39 +368,114 @@ function statements(tokens: ReadonlyArray<Token>): ReadonlyArray<Statement> {
   return out
 }
 
-function strings(args: ReadonlyArray<Token>): ReadonlyArray<string> {
-  return args.flatMap((token) => (token.kind === "string" ? [token.value] : []))
-}
-
-function words(args: ReadonlyArray<Token>): ReadonlyArray<string> {
-  return args.flatMap((token) => (token.kind === "word" ? [token.value] : []))
-}
-
 effect function oneString(statement: Statement, what: string) {
-  const found = strings(statement.args)
-  const value = found[0]
-  if (value === undefined || found.length !== 1) {
+  const first = statement.args[0]
+  if (statement.args.length !== 1 || first === undefined || first.kind !== "string") {
     throw new TweetSyntaxError({ line: statement.line, message: `${what} takes one string.` })
   }
-  return value
+  return first.value
 }
 
 effect function oneNumber(statement: Statement, what: string) {
-  const numbers = statement.args.flatMap((token) => (token.kind === "number" ? [token.value] : []))
-  const value = numbers[0]
-  if (value === undefined || numbers.length !== 1) {
+  const first = statement.args[0]
+  if (statement.args.length !== 1 || first === undefined || first.kind !== "number") {
     throw new TweetSyntaxError({ line: statement.line, message: `${what} takes one number.` })
+  }
+  return first.value
+}
+
+effect function onePositiveInt(statement: Statement, what: string) {
+  const value = try oneNumber(statement, what)
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new TweetSyntaxError({ line: statement.line, message: `${what} must be a positive integer.` })
   }
   return value
 }
 
 effect function oneWord(statement: Statement, what: string) {
-  const found = words(statement.args)
-  const value = found[0]
-  if (value === undefined || found.length !== 1) {
+  const first = statement.args[0]
+  if (statement.args.length !== 1 || first === undefined || first.kind !== "word") {
     throw new TweetSyntaxError({ line: statement.line, message: `${what} takes one name.` })
   }
+  return first.value
+}
+
+effect function oneIdentifier(statement: Statement, what: string) {
+  const value = try oneWord(statement, what)
+  if (!isValidIdentifier(value)) {
+    throw new TweetSyntaxError({
+      line: statement.line,
+      message: `${what} must be a valid identifier (got ${quote(value)}).`,
+    })
+  }
   return value
+}
+
+effect function stringList(statement: Statement, what: string) {
+  if (statement.args.length === 0) {
+    throw new TweetSyntaxError({ line: statement.line, message: `${what} takes one or more strings.` })
+  }
+  const values: Array<string> = []
+  let expectValue = true
+  for (const token of statement.args) {
+    if (expectValue) {
+      if (token.kind !== "string") {
+        throw new TweetSyntaxError({ line: statement.line, message: `${what} takes comma-separated strings.` })
+      }
+      values.push(token.value)
+      expectValue = false
+    } else {
+      if (token.kind !== "op" || token.value !== ",") {
+        throw new TweetSyntaxError({ line: statement.line, message: `${what} takes comma-separated strings.` })
+      }
+      expectValue = true
+    }
+  }
+  if (expectValue) {
+    throw new TweetSyntaxError({ line: statement.line, message: `${what} has a trailing comma.` })
+  }
+  return values
+}
+
+effect function wordList(statement: Statement, what: string, valid: ReadonlyArray<string>) {
+  if (statement.args.length === 0) {
+    throw new TweetSyntaxError({ line: statement.line, message: `${what} takes one or more of: ${valid.join(", ")}.` })
+  }
+  const values: Array<string> = []
+  let expectValue = true
+  for (const token of statement.args) {
+    if (expectValue) {
+      if (token.kind === "string") {
+        throw new TweetSyntaxError({
+          line: statement.line,
+          message: `${what} takes unquoted names (${valid.join(", ")}), not strings.`,
+        })
+      }
+      if (token.kind !== "word") {
+        throw new TweetSyntaxError({
+          line: statement.line,
+          message: `${what} takes comma-separated names: ${valid.join(", ")}.`,
+        })
+      }
+      if (!valid.includes(token.value)) {
+        throw new TweetSyntaxError({ line: statement.line, message: `${what} values are ${valid.join(", ")}.` })
+      }
+      values.push(token.value)
+      expectValue = false
+    } else {
+      if (token.kind !== "op" || token.value !== ",") {
+        throw new TweetSyntaxError({
+          line: statement.line,
+          message: `${what} takes comma-separated names: ${valid.join(", ")}.`,
+        })
+      }
+      expectValue = true
+    }
+  }
+  if (expectValue) {
+    throw new TweetSyntaxError({ line: statement.line, message: `${what} has a trailing comma.` })
+  }
+  return values
 }
 
 function list(values: ReadonlyArray<string>): string {
@@ -245,7 +489,7 @@ const FORMATS = ["single", "thread", "long"]
 const SOURCES = ["x", "web"]
 const STAGES = ["draft", "lint", "judge", "humanize", "gate"]
 
-effect function lowerVoice(name: string, body: ReadonlyArray<Statement>) {
+effect function lowerVoice(name: string, body: ReadonlyArray<Statement>, startLine: number) {
   let handle: string | undefined
   let about: string | undefined
   let soundsLike: string | undefined
@@ -254,9 +498,15 @@ effect function lowerVoice(name: string, body: ReadonlyArray<Statement>) {
   for (const statement of body) {
     switch (statement.key) {
       case "handle":
+        if (handle !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`handle\` in voice ${name}.` })
+        }
         handle = try oneString(statement, "handle")
         break
       case "about":
+        if (about !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`about\` in voice ${name}.` })
+        }
         about = try oneString(statement, "about")
         break
       case "sounds": {
@@ -264,25 +514,30 @@ effect function lowerVoice(name: string, body: ReadonlyArray<Statement>) {
         if (rest === undefined || rest.kind !== "word" || rest.value !== "like") {
           throw new TweetSyntaxError({ line: statement.line, message: "Write `sounds like \"...\"`." })
         }
+        if (soundsLike !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`sounds like\` in voice ${name}.` })
+        }
         soundsLike = try oneString({ ...statement, args: statement.args.slice(1) }, "sounds like")
         break
       }
       case "never":
-        never.push(...strings(statement.args))
+        never.push(...(try stringList(statement, "never")))
         break
       case "example":
       case "examples":
-        examples.push(...strings(statement.args))
+        examples.push(...(try stringList(statement, statement.key)))
         break
       default:
         throw new TweetSyntaxError({
           line: statement.line,
-          message: `A voice has no \`${statement.key}\`. Use handle, about, sounds like, never or example.`,
+          message: statement.key === ""
+            ? `Expected a statement key in voice ${name}. Use handle, about, sounds like, never or example.`
+            : `A voice has no \`${statement.key}\`. Use handle, about, sounds like, never or example.`,
         })
     }
   }
   if (about === undefined) {
-    throw new TweetSyntaxError({ line: body[0]?.line ?? 0, message: `voice ${name} needs \`about "..."\`.` })
+    throw new TweetSyntaxError({ line: startLine, message: `voice ${name} needs \`about "..."\`.` })
   }
   const fields = [
     `name: ${quote(name)}`,
@@ -295,15 +550,29 @@ effect function lowerVoice(name: string, body: ReadonlyArray<Statement>) {
   return `Voice = { ${fields.join(", ")} }`
 }
 
-effect function lowerThought(name: string, inline: string | undefined, body: ReadonlyArray<Statement>) {
+effect function lowerThought(
+  name: string,
+  inline: string | undefined,
+  body: ReadonlyArray<Statement>,
+  startLine: number,
+) {
   let text = inline
   let context: string | undefined
   for (const statement of body) {
     if (statement.key === "") {
+      if (text !== undefined) {
+        throw new TweetSyntaxError({ line: statement.line, message: `Duplicate text in thought ${name}.` })
+      }
       text = try oneString(statement, "The thought")
     } else if (statement.key === "text") {
+      if (text !== undefined) {
+        throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`text\` in thought ${name}.` })
+      }
       text = try oneString(statement, "text")
     } else if (statement.key === "context") {
+      if (context !== undefined) {
+        throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`context\` in thought ${name}.` })
+      }
       context = try oneString(statement, "context")
     } else {
       throw new TweetSyntaxError({
@@ -313,7 +582,7 @@ effect function lowerThought(name: string, inline: string | undefined, body: Rea
     }
   }
   if (text === undefined) {
-    throw new TweetSyntaxError({ line: body[0]?.line ?? 0, message: `thought ${name} has no text.` })
+    throw new TweetSyntaxError({ line: startLine, message: `thought ${name} has no text.` })
   }
   const fields = [
     `name: ${quote(name)}`,
@@ -323,9 +592,19 @@ effect function lowerThought(name: string, inline: string | undefined, body: Rea
   return `Thought = { ${fields.join(", ")} }`
 }
 
-effect function lowerRubric(name: string, body: ReadonlyArray<Statement>) {
+effect function lowerRubric(name: string, body: ReadonlyArray<Statement>, startLine: number) {
+  if (body.length === 0) {
+    throw new TweetSyntaxError({ line: startLine, message: `rubric ${name} needs at least one gate.` })
+  }
   const gates: Array<string> = []
+  const seenGates = new Set<string>()
   for (const statement of body) {
+    if (statement.key === "") {
+      throw new TweetSyntaxError({
+        line: statement.line,
+        message: `Expected a dimension name in rubric ${name}. Use ${DIMENSIONS.join(", ")}.`,
+      })
+    }
     if (!DIMENSIONS.includes(statement.key)) {
       throw new TweetSyntaxError({
         line: statement.line,
@@ -343,6 +622,20 @@ effect function lowerRubric(name: string, body: ReadonlyArray<Statement>) {
         message: `Write \`${statement.key} >= 4\` or \`${statement.key} <= 1\`.`,
       })
     }
+    if (!Number.isFinite(value.value) || value.value < 1 || value.value > 5) {
+      throw new TweetSyntaxError({
+        line: statement.line,
+        message: `${statement.key} gate value must be between 1 and 5.`,
+      })
+    }
+    const gateKey = `${statement.key}:${op.value}`
+    if (seenGates.has(gateKey)) {
+      throw new TweetSyntaxError({
+        line: statement.line,
+        message: `Duplicate \`${statement.key} ${op.value}\` gate in rubric ${name}.`,
+      })
+    }
+    seenGates.add(gateKey)
     gates.push(`{ dimension: ${quote(statement.key)}, op: ${quote(op.value)}, value: ${value.value} }`)
   }
   return `Rubric = { name: ${quote(name)}, gates: [${gates.join(", ")}] }`
@@ -353,95 +646,119 @@ effect function lowerTweet(
   format: "single" | "thread",
   thought: string,
   body: ReadonlyArray<Statement>,
-  used: Set<string>,
 ) {
   let voice: string | undefined
-  let chosenFormat: string = format
+  let chosenFormat: string | undefined
   let max: number | undefined
-  let variants = 6
+  let variants: number | undefined
   let rubric: string | undefined
   let model: string | undefined
-  let search: ReadonlyArray<string> = []
+  let search: ReadonlyArray<string> | undefined
   let posts: number | undefined
   let stages: ReadonlyArray<string> | undefined
+  const label = format === "thread" ? "thread" : "tweet"
   for (const statement of body) {
     switch (statement.key) {
       case "voice":
-        voice = try oneWord(statement, "voice")
+        if (voice !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`voice\` in ${label} ${name}.` })
+        }
+        voice = try oneIdentifier(statement, "voice")
         break
       case "format": {
+        if (chosenFormat !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`format\` in ${label} ${name}.` })
+        }
         const value = try oneWord(statement, "format")
         if (!FORMATS.includes(value)) {
-          throw new TweetSyntaxError({ line: statement.line, message: `format is single, thread or long.` })
+          throw new TweetSyntaxError({ line: statement.line, message: "format is single, thread or long." })
         }
         chosenFormat = value
         break
       }
       case "max":
-        max = try oneNumber(statement, "max")
+        if (max !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`max\` in ${label} ${name}.` })
+        }
+        max = try onePositiveInt(statement, "max")
         break
       case "variants":
-        variants = try oneNumber(statement, "variants")
+        if (variants !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`variants\` in ${label} ${name}.` })
+        }
+        variants = try onePositiveInt(statement, "variants")
         break
       case "posts":
-        posts = try oneNumber(statement, "posts")
+        if (posts !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`posts\` in ${label} ${name}.` })
+        }
+        posts = try onePositiveInt(statement, "posts")
         break
       case "rubric":
-        rubric = try oneWord(statement, "rubric")
-        break
-      case "model":
-        model = quote(try oneString(statement, "model"))
-        break
-      case "search": {
-        const sources = words(statement.args)
-        for (const source of sources) {
-          if (!SOURCES.includes(source)) {
-            throw new TweetSyntaxError({ line: statement.line, message: `search takes x and/or web.` })
-          }
+        if (rubric !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`rubric\` in ${label} ${name}.` })
         }
-        search = sources
+        rubric = try oneIdentifier(statement, "rubric")
+        break
+      case "model": {
+        if (model !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`model\` in ${label} ${name}.` })
+        }
+        const modelName = try oneString(statement, "model")
+        if (modelName.trim() === "") {
+          throw new TweetSyntaxError({ line: statement.line, message: "model cannot be empty." })
+        }
+        model = quote(modelName)
         break
       }
-      case "stages": {
-        const chosen = words(statement.args)
-        for (const stage of chosen) {
-          if (!STAGES.includes(stage)) {
-            throw new TweetSyntaxError({ line: statement.line, message: `stages are ${STAGES.join(", ")}.` })
-          }
+      case "search":
+        if (search !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`search\` in ${label} ${name}.` })
         }
-        stages = chosen
+        search = try wordList(statement, "search", SOURCES)
         break
-      }
+      case "stages":
+        if (stages !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`stages\` in ${label} ${name}.` })
+        }
+        stages = try wordList(statement, "stages", STAGES)
+        break
       default:
         throw new TweetSyntaxError({
           line: statement.line,
-          message: `A ${
-            format === "thread" ? "thread" : "tweet"
-          } has no \`${statement.key}\`. Use voice, format, max, variants, posts, rubric, model, search or stages.`,
+          message: statement.key === ""
+            ? `Expected a statement key in ${label} ${name}. Use voice, format, max, variants, posts, rubric, model, search or stages.`
+            : `A ${label} has no \`${statement.key}\`. Use voice, format, max, variants, posts, rubric, model, search or stages.`,
         })
     }
   }
-  if (voice === undefined) used.add("DEFAULT_VOICE")
-  if (rubric === undefined) used.add("DEFAULT_RUBRIC")
-  if (model === undefined) used.add("DEFAULT_MODEL")
-  const limit = max ?? (chosenFormat === "long" ? 25000 : 280)
+  const finalFormat = chosenFormat ?? format
+  const limit = max ?? (finalFormat === "long" ? 25000 : 280)
+  const usesDefaultVoice = voice === undefined || voice === "DEFAULT_VOICE"
+  const usesDefaultRubric = rubric === undefined || rubric === "DEFAULT_RUBRIC"
+  const usesDefaultModel = model === undefined
   const fields = [
     `name: ${quote(name)}`,
     `thought: ${thought}`,
     `voice: ${voice ?? "DEFAULT_VOICE"}`,
-    `format: ${quote(chosenFormat)}`,
+    `format: ${quote(finalFormat)}`,
     `max: ${limit}`,
-    `variants: ${variants}`,
+    `variants: ${variants ?? 6}`,
     `rubric: ${rubric ?? "DEFAULT_RUBRIC"}`,
     `model: ${model ?? "DEFAULT_MODEL"}`,
-    `search: ${list(search)}`,
+    `search: ${list(search ?? [])}`,
     ...(posts === undefined ? [] : [`posts: ${posts}`]),
     ...(stages === undefined ? [] : [`stages: ${list(stages)}`]),
   ]
-  return `TweetSpec = { ${fields.join(", ")} }`
+  return {
+    code: `TweetSpec = { ${fields.join(", ")} }`,
+    usesDefaultVoice,
+    usesDefaultRubric,
+    usesDefaultModel,
+  }
 }
 
-effect function lowerSchedule(name: string, body: ReadonlyArray<Statement>) {
+effect function lowerSchedule(name: string, body: ReadonlyArray<Statement>, startLine: number) {
   let spec: string | undefined
   let at: string | undefined
   for (const statement of body) {
@@ -449,24 +766,32 @@ effect function lowerSchedule(name: string, body: ReadonlyArray<Statement>) {
       case "post":
       case "tweet":
       case "thread":
-        spec = try oneWord(statement, statement.key)
+        if (spec !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate target post in schedule ${name}.` })
+        }
+        spec = try oneIdentifier(statement, statement.key)
         break
       case "at":
+        if (at !== undefined) {
+          throw new TweetSyntaxError({ line: statement.line, message: `Duplicate \`at\` in schedule ${name}.` })
+        }
         at = try oneString(statement, "at")
         break
       default:
         throw new TweetSyntaxError({
           line: statement.line,
-          message: `A schedule has no \`${statement.key}\`. Use post and at.`,
+          message: statement.key === ""
+            ? `Expected a statement key in schedule ${name}. Use post and at.`
+            : `A schedule has no \`${statement.key}\`. Use post and at.`,
         })
     }
   }
   if (spec === undefined) {
-    throw new TweetSyntaxError({ line: body[0]?.line ?? 0, message: `schedule ${name} needs \`post Name\`.` })
+    throw new TweetSyntaxError({ line: startLine, message: `schedule ${name} needs \`post Name\`.` })
   }
   if (at === undefined) {
     throw new TweetSyntaxError({
-      line: body[0]?.line ?? 0,
+      line: startLine,
       message: `schedule ${name} needs \`at "2026-12-02 09:00 America/Los_Angeles"\`.`,
     })
   }
@@ -474,6 +799,234 @@ effect function lowerSchedule(name: string, body: ReadonlyArray<Statement>) {
 }
 
 // --- scanning ---------------------------------------------------------------
+
+function countLines(text: string): number {
+  let count = 0
+  for (const character of text) if (character === "\n") count += 1
+  return count
+}
+
+function blankLines(count: number): string {
+  let out = ""
+  for (let index = 0; index < count; index += 1) out += "\n"
+  return out
+}
+
+// Scans a `//` line comment in plain VibeLang up to (not including) `\n`.
+function scanLineComment(source: string, start: number): number {
+  let cursor = start + 2
+  while (cursor < source.length && source[cursor] !== "\n") cursor += 1
+  return cursor
+}
+
+// Scans a `/* ... */` block comment in plain VibeLang.
+function scanBlockComment(source: string, start: number): { readonly end: number; readonly lines: number } {
+  const close = source.indexOf("*/", start + 2)
+  const end = close === -1 ? source.length : close + 2
+  return { end, lines: countLines(source.slice(start, end)) }
+}
+
+const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
+  "await",
+  "case",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "export",
+  "in",
+  "instanceof",
+  "new",
+  "of",
+  "return",
+  "throw",
+  "try",
+  "typeof",
+  "void",
+  "yield",
+])
+
+// Scans a `"..."` or `'...'` string literal in plain VibeLang.
+function scanQuotedString(source: string, start: number): { readonly end: number; readonly lines: number } {
+  const open = source[start] ?? ""
+  let cursor = start + 1
+  let lines = 0
+  while (cursor < source.length) {
+    const current = source[cursor] ?? ""
+    if (current === "\\") {
+      if (source[cursor + 1] === "\r" && source[cursor + 2] === "\n") {
+        lines += 1
+        cursor += 3
+        continue
+      }
+      if (source[cursor + 1] === "\n" || source[cursor + 1] === "\r") lines += 1
+      cursor += 2
+      continue
+    }
+    if (current === open) return { end: cursor + 1, lines }
+    if (current === "\n") return { end: cursor, lines }
+    cursor += 1
+  }
+  return { end: source.length, lines }
+}
+
+// Scans a JS/VibeLang regex literal `/pattern/flags` on a single line.
+function scanRegexLiteral(source: string, start: number): number {
+  let cursor = start + 1
+  let inClass = false
+  while (cursor < source.length) {
+    const current = source[cursor] ?? ""
+    if (current === "\n" || current === "\r") return cursor
+    if (current === "\\") {
+      if (cursor + 1 >= source.length || source[cursor + 1] === "\n" || source[cursor + 1] === "\r") {
+        return cursor + 1
+      }
+      cursor += 2
+      continue
+    }
+    if (current === "[" && !inClass) {
+      inClass = true
+      cursor += 1
+      continue
+    }
+    if (current === "]" && inClass) {
+      inClass = false
+      cursor += 1
+      continue
+    }
+    if (current === "/" && !inClass) {
+      cursor += 1
+      while (cursor < source.length && /[A-Za-z]/.test(source[cursor] ?? "")) cursor += 1
+      return cursor
+    }
+    cursor += 1
+  }
+  return source.length
+}
+
+// Scans a JS/VibeLang template literal including nested `${ ... }` expressions.
+function scanTemplateLiteral(source: string, start: number): { readonly end: number; readonly lines: number } {
+  let cursor = start + 1
+  let lines = 0
+  while (cursor < source.length) {
+    const current = source[cursor] ?? ""
+    if (current === "\\") {
+      if (source[cursor + 1] === "\r" && source[cursor + 2] === "\n") {
+        lines += 1
+        cursor += 3
+        continue
+      }
+      if (source[cursor + 1] === "\n" || source[cursor + 1] === "\r") lines += 1
+      cursor += 2
+      continue
+    }
+    if (current === "`") return { end: cursor + 1, lines }
+    if (current === "$" && source[cursor + 1] === "{") {
+      cursor += 2
+      let exprDepth = 1
+      let canStartRegex = true
+      while (cursor < source.length && exprDepth > 0) {
+        const inner = source[cursor] ?? ""
+        if (inner === "/" && source[cursor + 1] === "/") {
+          cursor = scanLineComment(source, cursor)
+          continue
+        }
+        if (inner === "/" && source[cursor + 1] === "*") {
+          const comment = scanBlockComment(source, cursor)
+          lines += comment.lines
+          cursor = comment.end
+          continue
+        }
+        if (inner === "/" && canStartRegex) {
+          cursor = scanRegexLiteral(source, cursor)
+          canStartRegex = false
+          continue
+        }
+        if (inner === "\"" || inner === "'") {
+          const str = scanQuotedString(source, cursor)
+          lines += str.lines
+          cursor = str.end
+          canStartRegex = false
+          continue
+        }
+        if (inner === "`") {
+          const nested = scanTemplateLiteral(source, cursor)
+          lines += nested.lines
+          cursor = nested.end
+          canStartRegex = false
+          continue
+        }
+        if (isWordStart(inner)) {
+          let wordEnd = cursor + 1
+          while (wordEnd < source.length && /[\w$]/.test(source[wordEnd] ?? "")) wordEnd += 1
+          const word = source.slice(cursor, wordEnd)
+          canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+          cursor = wordEnd
+          continue
+        }
+        if (isDigit(inner)) {
+          let numEnd = cursor + 1
+          while (numEnd < source.length && /[0-9A-Za-z._]/.test(source[numEnd] ?? "")) numEnd += 1
+          canStartRegex = false
+          cursor = numEnd
+          continue
+        }
+        if ((inner === "+" && source[cursor + 1] === "+") || (inner === "-" && source[cursor + 1] === "-")) {
+          canStartRegex = false
+          cursor += 2
+          continue
+        }
+        if (inner === "\n") lines += 1
+        if (inner === "{") {
+          exprDepth += 1
+          canStartRegex = true
+        } else if (inner === "}") {
+          exprDepth -= 1
+          canStartRegex = true
+        } else if (inner === ")" || inner === "]") {
+          canStartRegex = false
+        } else if (inner !== " " && inner !== "\t" && inner !== "\r" && inner !== "\n") {
+          canStartRegex = true
+        }
+        cursor += 1
+      }
+      continue
+    }
+    if (current === "\n") lines += 1
+    cursor += 1
+  }
+  return { end: source.length, lines }
+}
+
+// Checks whether the remainder of the line after a standalone `thought T "..."`
+// contains only optional semicolon, whitespace and comments (no trailing garbage).
+function hasOnlyTrailingTrivia(source: string, start: number): boolean {
+  let cursor = start
+  let sawSemicolon = false
+  while (cursor < source.length) {
+    const ch = source[cursor] ?? ""
+    if (ch === "\n" || ch === "\r") return true
+    if (ch === " " || ch === "\t") {
+      cursor += 1
+      continue
+    }
+    if (ch === ";" && !sawSemicolon) {
+      sawSemicolon = true
+      cursor += 1
+      continue
+    }
+    if (ch === "/" && source[cursor + 1] === "/") return true
+    if (ch === "/" && source[cursor + 1] === "*") {
+      const close = source.indexOf("*/", cursor + 2)
+      if (close === -1) return false
+      if (source.slice(cursor + 2, close).includes("\n")) return false
+      cursor = close + 2
+      continue
+    }
+    return false
+  }
+  return true
+}
 
 // Finds the `}` that closes the `{` at `open`, skipping strings and comments.
 effect function closingBrace(source: string, open: number, line: number) {
@@ -490,30 +1043,39 @@ effect function closingBrace(source: string, open: number, line: number) {
     if (character === "/" && source[index + 1] === "*") {
       const close = source.indexOf("*/", index + 2)
       if (close === -1) throw new TweetSyntaxError({ line: currentLine, message: "Unterminated comment." })
-      for (const inner of source.slice(index, close + 2)) if (inner === "\n") currentLine += 1
+      currentLine += countLines(source.slice(index, close + 2))
       index = close + 2
       continue
     }
-    if (character === "\"" || character === "'" || character === "`") {
-      const startLine = currentLine
+    if (isQuote(character)) {
+      const stringStartLine = currentLine
       let cursor = index + 1
       let closed = false
       while (cursor < source.length) {
-        const inner = source[cursor] ?? ""
-        if (inner === "\\") {
-          if (source[cursor + 1] === "\n") currentLine += 1
+        const current = source[cursor] ?? ""
+        if (current === "\\") {
+          if (cursor + 1 >= source.length) break
+          if (source[cursor + 1] === "\r" && source[cursor + 2] === "\n") {
+            currentLine += 1
+            cursor += 3
+            continue
+          }
+          if (source[cursor + 1] === "\n" || source[cursor + 1] === "\r") currentLine += 1
           cursor += 2
           continue
         }
-        if (inner === character) {
+        if (current === character) {
           closed = true
+          cursor += 1
           break
         }
-        if (inner === "\n") currentLine += 1
+        if (current === "\n") currentLine += 1
         cursor += 1
       }
-      if (!closed) throw new TweetSyntaxError({ line: startLine, message: "Unterminated string." })
-      index = cursor + 1
+      if (!closed) {
+        throw new TweetSyntaxError({ line: stringStartLine, message: "Unterminated string." })
+      }
+      index = cursor
       continue
     }
     if (character === "{") depth += 1
@@ -526,174 +1088,251 @@ effect function closingBrace(source: string, open: number, line: number) {
   throw new TweetSyntaxError({ line, message: "Missing closing brace." })
 }
 
-effect function readInlineString(source: string, start: number, line: number) {
-  let value = ""
-  let cursor = start + 1
-  while (cursor < source.length) {
-    const current = source[cursor] ?? ""
-    if (current === "\\") {
-      const escaped = source[cursor + 1] ?? ""
-      value += escaped === "n" ? "\n" : escaped === "t" ? "\t" : escaped === "r" ? "\r" : escaped
-      cursor += 2
-      continue
-    }
-    if (current === "\"") return { value, end: cursor + 1 }
-    if (current === "\n") throw new TweetSyntaxError({ line, message: "Unterminated string." })
-    value += current
-    cursor += 1
-  }
-  throw new TweetSyntaxError({ line, message: "Unterminated string." })
-}
-
-function countLines(text: string): number {
-  let count = 0
-  for (const character of text) if (character === "\n") count += 1
-  return count
-}
-
-function blankLines(count: number): string {
-  let out = ""
-  for (let index = 0; index < count; index += 1) out += "\n"
-  return out
-}
-
 // Lower a `.tweet` source to `.vibe` source.
 export effect function lower(source: string, options: LowerOptions = {}) {
   const runtime = options.runtime ?? "fucorytweetlang"
   const exportAll = options.exportAll ?? true
   const declarations: Array<Declaration> = []
+  const declaredNames = new Set<string>()
   const used = new Set<string>()
   let out = ""
   let index = 0
   let line = 1
   let depth = 0
   let atLineStart = true
+  let canStartRegex = true
 
   while (index < source.length) {
     if (atLineStart && depth === 0) {
-      const rest = source.slice(index)
-      const header = rest.match(HEADER)
+      const lineEnd = source.indexOf("\n", index)
+      const currentLine = lineEnd === -1 ? source.slice(index) : source.slice(index, lineEnd)
+      const header = currentLine.match(HEADER)
       if (header !== null) {
-        const indent = header[1] ?? ""
-        const exported = header[2] !== undefined || exportAll
-        const kind = header[3] ?? "voice"
-        const name = header[4] ?? ""
-        let cursor = index + header[0].length
-        let inlineThought: string | undefined
-        let thoughtRef: string | undefined
-        // `tweet Name from Ref {` or `tweet Name "inline" {`
-        const afterName = source.slice(cursor)
-        const fromMatch = afterName.match(/^from[ \t]+([A-Za-z_$][\w$]*)[ \t]*/)
-        if (fromMatch !== null && (kind === "tweet" || kind === "thread")) {
-          thoughtRef = fromMatch[1] ?? ""
-          cursor += fromMatch[0].length
-        } else if (afterName.startsWith("\"")) {
-          const parsedInline = try readInlineString(source, cursor, line)
-          inlineThought = parsedInline.value
-          cursor = parsedInline.end
-          while (source[cursor] === " " || source[cursor] === "\t") cursor += 1
-        }
-        let body = ""
-        let end = cursor
-        if (source[cursor] === "{") {
-          const close = try closingBrace(source, cursor, line)
-          body = source.slice(cursor + 1, close)
-          end = close + 1
-        } else if (kind === "thought" && inlineThought !== undefined) {
-          end = cursor
-        } else {
-          throw new TweetSyntaxError({ line, message: `${kind} ${name} needs a { body }.` })
-        }
-        const parsed = statements(try tokenize(body, line))
-        let lowered: string
-        switch (kind) {
-          case "voice":
-            lowered = try lowerVoice(name, parsed)
-            used.add("Voice")
-            break
-          case "thought":
-            lowered = try lowerThought(name, inlineThought, parsed)
-            used.add("Thought")
-            break
-          case "rubric":
-            lowered = try lowerRubric(name, parsed)
-            used.add("Rubric")
-            break
-          case "tweet":
-          case "thread": {
-            const thought = thoughtRef ?? (inlineThought === undefined
-              ? undefined
-              : `{ name: ${quote(name)}, text: ${quote(inlineThought)} }`)
-            if (thought === undefined) {
+        const afterHeader = index + header[0].length
+        const afterName = currentLine.slice(header[0].length)
+        const nextChar = afterName[0] ?? ""
+        const looksLikeFrom = /^from(?=[ \t]|\r|$)/.test(afterName)
+        const looksLikeDeclaration = nextChar === "{" || looksLikeFrom || isQuote(nextChar)
+
+        if (looksLikeDeclaration) {
+          const indent = header[1] ?? ""
+          const exported = header[2] !== undefined || exportAll
+          const kind = header[3] ?? "voice"
+          const name = header[4] ?? ""
+          if (!isValidIdentifier(name)) {
+            throw new TweetSyntaxError({ line, message: `${kind} name ${quote(name)} is not a valid identifier.` })
+          }
+          if (declaredNames.has(name)) {
+            throw new TweetSyntaxError({ line, message: `Duplicate declaration name ${quote(name)}.` })
+          }
+          let cursor = afterHeader
+          let bodyStartLine = line
+          let inlineThought: string | undefined
+          let thoughtRef: string | undefined
+
+          // `tweet Name from Ref {` or `tweet/thread/thought Name "inline" {`
+          if (looksLikeFrom) {
+            if (kind !== "tweet" && kind !== "thread") {
+              throw new TweetSyntaxError({ line, message: `${kind} ${name} does not take \`from\`.` })
+            }
+            const fromMatch = afterName.match(/^from[ \t]+([A-Za-z_$][\w$.-]*)[ \t]*/)
+            if (fromMatch === null) {
+              throw new TweetSyntaxError({ line, message: `${kind} ${name} expects a thought name after \`from\`.` })
+            }
+            const ref = fromMatch[1] ?? ""
+            if (!isValidIdentifier(ref)) {
               throw new TweetSyntaxError({
                 line,
-                message: `${kind} ${name} needs \`from Thought\` or an inline "thought".`,
+                message: `Thought reference ${quote(ref)} is not a valid identifier.`,
               })
             }
-            lowered = try lowerTweet(name, kind === "thread" ? "thread" : "single", thought, parsed, used)
-            used.add("TweetSpec")
-            break
+            thoughtRef = ref
+            cursor += fromMatch[0].length
+          } else if (isQuote(nextChar)) {
+            if (kind !== "thought" && kind !== "tweet" && kind !== "thread") {
+              throw new TweetSyntaxError({ line, message: `${kind} ${name} does not take an inline string.` })
+            }
+            const parsedString = try readStringLiteral(source, cursor, line)
+            inlineThought = parsedString.value
+            bodyStartLine = parsedString.endLine
+            cursor = parsedString.end
           }
-          default:
-            lowered = try lowerSchedule(name, parsed)
-            used.add("Scheduled")
+
+          let bodyCursor = cursor
+          while (source[bodyCursor] === " " || source[bodyCursor] === "\t") bodyCursor += 1
+
+          let body = ""
+          let end = cursor
+          if (source[bodyCursor] === "{") {
+            const close = try closingBrace(source, bodyCursor, bodyStartLine)
+            body = source.slice(bodyCursor + 1, close)
+            end = close + 1
+          } else if (kind === "thought" && inlineThought !== undefined) {
+            if (!hasOnlyTrailingTrivia(source, bodyCursor)) {
+              throw new TweetSyntaxError({
+                line: bodyStartLine,
+                message: `Unexpected trailing tokens after thought ${name}.`,
+              })
+            }
+            end = cursor
+          } else {
+            throw new TweetSyntaxError({ line: bodyStartLine, message: `${kind} ${name} needs a { body }.` })
+          }
+
+          const parsed = statements(try tokenize(body, bodyStartLine))
+          let lowered: string
+          switch (kind) {
+            case "voice":
+              lowered = try lowerVoice(name, parsed, line)
+              used.add("Voice")
+              break
+            case "thought":
+              lowered = try lowerThought(name, inlineThought, parsed, line)
+              used.add("Thought")
+              break
+            case "rubric":
+              lowered = try lowerRubric(name, parsed, line)
+              used.add("Rubric")
+              break
+            case "tweet":
+            case "thread": {
+              const thought = thoughtRef ?? (inlineThought === undefined
+                ? undefined
+                : `{ name: ${quote(name)}, text: ${quote(inlineThought)} }`)
+              if (thought === undefined) {
+                throw new TweetSyntaxError({
+                  line,
+                  message: `${kind} ${name} needs \`from Thought\` or an inline "thought".`,
+                })
+              }
+              const tweet = try lowerTweet(name, kind === "thread" ? "thread" : "single", thought, parsed)
+              lowered = tweet.code
+              used.add("TweetSpec")
+              if (tweet.usesDefaultRubric) used.add("DEFAULT_RUBRIC")
+              if (tweet.usesDefaultModel) used.add("DEFAULT_MODEL")
+              if (tweet.usesDefaultVoice) used.add("DEFAULT_VOICE")
+              break
+            }
+            default:
+              lowered = try lowerSchedule(name, parsed, line)
+              used.add("Scheduled")
+          }
+          const span = source.slice(index, end)
+          const kindOut: DeclarationKind =
+            kind === "voice" || kind === "thought" || kind === "rubric" || kind === "tweet" || kind === "thread"
+              ? kind
+              : "schedule"
+          declaredNames.add(name)
+          declarations.push({ kind: kindOut, name, line, exported })
+          out += `${indent}${exported ? "export " : ""}const ${name}: ${lowered}${blankLines(countLines(span))}`
+          line += countLines(span)
+          index = end
+          atLineStart = false
+          canStartRegex = true
+          continue
         }
-        const span = source.slice(index, end)
-        const kindOut: DeclarationKind =
-          kind === "voice" || kind === "thought" || kind === "rubric" || kind === "tweet" || kind === "thread"
-            ? kind
-            : "schedule"
-        declarations.push({ kind: kindOut, name, line, exported })
-        out += `${indent}${exported ? "export " : ""}const ${name}: ${lowered}${blankLines(countLines(span))}`
-        line += countLines(span)
-        index = end
-        atLineStart = false
-        continue
       }
     }
+
     const character = source[index] ?? ""
     if (character === "/" && source[index + 1] === "/") {
-      const newline = source.indexOf("\n", index + 2)
-      const end = newline === -1 ? source.length : newline
+      const end = scanLineComment(source, index)
       out += source.slice(index, end)
       index = end
       atLineStart = false
       continue
     }
     if (character === "/" && source[index + 1] === "*") {
-      const close = source.indexOf("*/", index + 2)
-      const end = close === -1 ? source.length : close + 2
-      const chunk = source.slice(index, end)
-      out += chunk
-      line += countLines(chunk)
-      index = end
+      const comment = scanBlockComment(source, index)
+      out += source.slice(index, comment.end)
+      line += comment.lines
+      index = comment.end
       atLineStart = false
       continue
     }
-    if (character === "\"" || character === "'" || character === "`") {
-      let cursor = index + 1
-      while (cursor < source.length && source[cursor] !== character) {
-        if (source[cursor] === "\\") cursor += 1
-        cursor += 1
-      }
-      const end = Math.min(source.length, cursor + 1)
-      const chunk = source.slice(index, end)
-      out += chunk
-      line += countLines(chunk)
+    if (character === "/" && canStartRegex) {
+      const end = scanRegexLiteral(source, index)
+      out += source.slice(index, end)
       index = end
       atLineStart = false
+      canStartRegex = false
       continue
     }
+    if (character === "\"" || character === "'") {
+      const str = scanQuotedString(source, index)
+      out += source.slice(index, str.end)
+      line += str.lines
+      index = str.end
+      atLineStart = false
+      canStartRegex = false
+      continue
+    }
+    if (character === "`") {
+      const tpl = scanTemplateLiteral(source, index)
+      out += source.slice(index, tpl.end)
+      line += tpl.lines
+      index = tpl.end
+      atLineStart = false
+      canStartRegex = false
+      continue
+    }
+    if (isWordStart(character)) {
+      let wordEnd = index + 1
+      while (wordEnd < source.length && /[\w$]/.test(source[wordEnd] ?? "")) wordEnd += 1
+      const word = source.slice(index, wordEnd)
+      out += word
+      index = wordEnd
+      atLineStart = false
+      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+      continue
+    }
+    if (isDigit(character)) {
+      let numEnd = index + 1
+      while (numEnd < source.length && /[0-9A-Za-z._]/.test(source[numEnd] ?? "")) numEnd += 1
+      out += source.slice(index, numEnd)
+      index = numEnd
+      atLineStart = false
+      canStartRegex = false
+      continue
+    }
+    if ((character === "+" && source[index + 1] === "+") || (character === "-" && source[index + 1] === "-")) {
+      out += source.slice(index, index + 2)
+      index += 2
+      atLineStart = false
+      canStartRegex = false
+      continue
+    }
+
     out += character
     if (character === "\n") {
       line += 1
       atLineStart = true
-    } else if (character !== " " && character !== "\t") {
+    } else if (character !== " " && character !== "\t" && character !== "\r") {
       atLineStart = false
     }
-    if (character === "{") depth += 1
-    if (character === "}") depth = Math.max(0, depth - 1)
+    if (character === "{") {
+      depth += 1
+      canStartRegex = true
+    } else if (character === "}") {
+      depth = Math.max(0, depth - 1)
+      canStartRegex = true
+    } else if (character === ")" || character === "]") {
+      canStartRegex = false
+    } else if (character !== " " && character !== "\t" && character !== "\r" && character !== "\n") {
+      canStartRegex = true
+    }
     index += 1
+  }
+
+  for (const declaration of declarations) {
+    if (used.has(declaration.name)) {
+      throw new TweetSyntaxError({
+        line: declaration.line,
+        message: `Declaration name ${
+          quote(declaration.name)
+        } collides with imported runtime symbol ${declaration.name}.`,
+      })
+    }
   }
 
   if (used.size > 0) {

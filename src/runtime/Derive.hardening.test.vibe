@@ -1,0 +1,81 @@
+import { assert, it } from "@effect/vitest"
+import type { Post } from "./Corpus.vibe"
+import { DeriveError, deriveVoice } from "./Derive.vibe"
+import { scripted } from "./Grok.vibe"
+import { DEFAULT_MODEL, DEFAULT_VOICE } from "./Model.vibe"
+
+const samplePosts: ReadonlyArray<Post> = [
+  {
+    id: "1",
+    text: "spent 3 weeks making the compiler 40% faster. 38 of those points came from deleting one cache.",
+    createdAt: "2026-10-01T12:00:00Z",
+    likes: 420,
+    reposts: 65,
+    replies: 24,
+    isReply: false,
+    isRepost: false,
+  },
+  {
+    id: "2",
+    text: "every DSL is a confession about what the team couldn't agree on in plain code.",
+    createdAt: "2026-10-05T12:00:00Z",
+    likes: 280,
+    reposts: 40,
+    replies: 15,
+    isReply: false,
+    isRepost: false,
+  },
+]
+
+it.effect("derives a voice using DEFAULT_MODEL and merges never rules", effect () => {
+  const grok = scripted([
+    {
+      about: "  Builds compilers and developer tools.  ",
+      soundsLike: "  dry, lowercase, specific  ",
+      never: ["hashtags.", "Emoji", "hedging.", "  "],
+    },
+  ])
+  const base = { ...DEFAULT_VOICE, name: "Will", handle: "@fucory", never: ["hashtags", "synergy"] }
+  provide grok.layer {
+    const voice = try deriveVoice(base, samplePosts)
+    try Effect.try(() => {
+      assert.strictEqual(grok.requests[0]?.model, DEFAULT_MODEL)
+      assert.strictEqual(voice.name, "Will")
+      assert.strictEqual(voice.handle, "@fucory")
+      assert.strictEqual(voice.about, "Builds compilers and developer tools.")
+      assert.strictEqual(voice.soundsLike, "dry, lowercase, specific")
+      assert.deepStrictEqual(voice.never, ["hashtags", "synergy", "Emoji", "hedging"])
+      assert.strictEqual(voice.examples.length, 2)
+    })
+  }
+})
+
+it.effect("respects custom model option", effect () => {
+  const grok = scripted([
+    { about: "Writes code.", soundsLike: "terse", never: [] },
+  ])
+  provide grok.layer {
+    try deriveVoice(DEFAULT_VOICE, samplePosts, { model: "grok-4.3" })
+    try Effect.try(() => {
+      assert.strictEqual(grok.requests[0]?.model, "grok-4.3")
+    })
+  }
+})
+
+it.effect("fails with DeriveError when corpus has no original posts or model shape is invalid", effect () => {
+  const emptyGrok = scripted([])
+  provide emptyGrok.layer {
+    const emptyErr = try Effect.flip(deriveVoice(DEFAULT_VOICE, []))
+    try Effect.try(() => {
+      assert.ok(emptyErr instanceof DeriveError)
+    })
+  }
+
+  const badGrok = scripted([{ wrong: true }])
+  provide badGrok.layer {
+    const badErr = try Effect.flip(deriveVoice(DEFAULT_VOICE, samplePosts))
+    try Effect.try(() => {
+      assert.ok(badErr instanceof DeriveError)
+    })
+  }
+})

@@ -3,8 +3,8 @@ import { scripted } from "../runtime/Grok.vibe"
 import type { Scorecard } from "../runtime/Model.vibe"
 import { memoryStore } from "../runtime/Store.vibe"
 import { memoryCorpus, memoryWorkspace } from "../runtime/Workspace.vibe"
-import { recording } from "../runtime/X.vibe"
-import { app } from "./Deck.vibe"
+import { Poster, PostError, recording } from "../runtime/X.vibe"
+import { app, DEFAULT_MAX_BODY_BYTES } from "./Deck.vibe"
 
 const card = (overall: number): Scorecard => ({
   scores: [
@@ -31,35 +31,377 @@ const drafts = {
   ],
 }
 
-const ARCHIVE =
-  `window.YTD.tweets.part0 = [{"tweet":{"id_str":"1","full_text":"every DSL is a confession about what the team couldn't agree on in plain code.","created_at":"Sun Oct 14 20:19:24 +0000 2018","favorite_count":"300","retweet_count":"40","reply_count":"0"}},{"tweet":{"id_str":"2","full_text":"measured 40% faster after deleting one stale cache in the build pipeline.","created_at":"Mon Oct 15 20:19:24 +0000 2018","favorite_count":"290","retweet_count":"40","reply_count":"20"}}]`
+const ARCHIVE = `window.YTD.tweets.part0 = [
+    {"tweet":{"id_str":"1","full_text":"every DSL is a confession about what the team couldn't agree on in plain code.","created_at":"Sun Oct 14 20:19:24 +0000 2018","favorite_count":"10","retweet_count":"0","reply_count":"20"}},
+    {"tweet":{"id_str":"2","full_text":"spent 3 weeks making the compiler 40% faster by deleting one cache file.","created_at":"Mon Oct 15 20:19:24 +0000 2018","favorite_count":"30","retweet_count":"0","reply_count":"0"}}
+  ];`
+
+effect function invoke<R>(
+  handler: HttpServerResponse.HttpServerResponse!unknown!R,
+  request: HttpClientRequest.HttpClientRequest,
+) {
+  provide HttpServerRequest.HttpServerRequest = HttpServerRequest.fromClientRequest(request) {
+    return try handler
+  }
+}
 
 effect function call<R>(
   handler: HttpServerResponse.HttpServerResponse!unknown!R,
   method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   body?: unknown,
-  headers?: Readonly<Record<string, string>>,
+  headers: Record<string, string> = { "x-fucory-deck": "1" },
 ) {
-  const bare = method === "GET"
-    ? HttpClientRequest.get(`http://deck${path}`)
+  let bare = method === "GET"
+    ? HttpClientRequest.get(`http://127.0.0.1:4040${path}`)
     : method === "POST"
-    ? HttpClientRequest.post(`http://deck${path}`)
+    ? HttpClientRequest.post(`http://127.0.0.1:4040${path}`)
     : method === "PUT"
-    ? HttpClientRequest.put(`http://deck${path}`)
-    : HttpClientRequest.make("DELETE")(`http://deck${path}`)
-  const withHeaders = headers === undefined ? bare : HttpClientRequest.setHeaders(bare, headers)
-  const request = body === undefined ? withHeaders : try HttpClientRequest.bodyJson(withHeaders, body)
-  provide HttpServerRequest.HttpServerRequest = HttpServerRequest.fromClientRequest(request) {
-    const response = try handler
-    const web = HttpServerResponse.toWeb(response)
-    const text = try tryPromise(() => web.text())
-    const json = Effect.try(() => JSON.parse(text) as Record<string, unknown>) catch () => ({} as Record<string, unknown>)
-    return { status: response.status, json }
+    ? HttpClientRequest.put(`http://127.0.0.1:4040${path}`)
+    : HttpClientRequest.make("DELETE")(`http://127.0.0.1:4040${path}`)
+  for (const [key, value] of Object.entries(headers)) {
+    bare = HttpClientRequest.setHeader(bare, key, value)
   }
+  const request = body === undefined ? bare : try HttpClientRequest.bodyJson(bare, body)
+  const response = try invoke(handler, request)
+  const web = HttpServerResponse.toWeb(response)
+  const text = try tryPromise(() => web.text())
+  const json = Effect.try(() => JSON.parse(text) as Record<string, unknown>) catch () => ({} as Record<string, unknown>)
+  return { status: response.status, json, headers: response.headers }
+}
+
+effect function callRaw<R>(
+  handler: HttpServerResponse.HttpServerResponse!unknown!R,
+  method: "POST" | "PUT",
+  path: string,
+  rawBody: string,
+  headers: Record<string, string> = { "x-fucory-deck": "1" },
+) {
+  let bare = method === "POST"
+    ? HttpClientRequest.post(`http://127.0.0.1:4040${path}`)
+    : HttpClientRequest.put(`http://127.0.0.1:4040${path}`)
+  let request = HttpClientRequest.bodyText(bare, rawBody, "application/json")
+  for (const [key, value] of Object.entries(headers)) {
+    request = HttpClientRequest.setHeader(request, key, value)
+  }
+  const response = try invoke(handler, request)
+  const web = HttpServerResponse.toWeb(response)
+  const text = try tryPromise(() => web.text())
+  const json = Effect.try(() => JSON.parse(text) as Record<string, unknown>) catch () => ({} as Record<string, unknown>)
+  return { status: response.status, json, headers: response.headers }
 }
 
 it.live("drives the whole deck through its API", () =>
+  scoped(effect {
+    const grok = scripted([drafts, card(4), drafts.candidates[0], card(5), {
+      about: "builds compilers",
+      soundsLike: "dry",
+      never: ["hashtags"],
+    }])
+    const poster = recording()
+    provide Layer.mergeAll(grok.layer, memoryStore, memoryWorkspace, memoryCorpus, poster.layer, FetchHttpClient.layer) {
+      const handler = try HttpRouter.toHttpEffect(app("<html>deck</html>"))
+      const page = try call(handler, "GET", "/", undefined, {})
+      try Effect.try(() => assert.strictEqual(page.status, 200))
+
+      const empty = try call(handler, "GET", "/api/state", undefined, {})
+      const deriveEmpty = try call(handler, "POST", "/api/voice/derive")
+      const thought = try call(handler, "POST", "/api/thoughts", {
+        text: "my friend joked that a DSL wrote this tweet",
+        context: "launch",
+      })
+      const thoughtId = String(thought.json["id"])
+      const composed = try call(handler, "POST", "/api/compose", { thoughtId })
+      const draftId = String(composed.json["id"])
+      const badInstant = try call(handler, "POST", `/api/drafts/${draftId}/schedule`, { at: "not a date" })
+      const scheduled = try call(handler, "POST", `/api/drafts/${draftId}/schedule`, {
+        at: "2020-01-01 09:00 America/Los_Angeles",
+      })
+      const postedNow = try call(handler, "POST", `/api/drafts/${draftId}/post`)
+      const doublePost = try call(handler, "POST", `/api/drafts/${draftId}/post`)
+      const publishAfterPost = try call(handler, "POST", "/api/publish-due")
+      const state = try call(handler, "GET", "/api/state")
+      const badArchive = try call(handler, "POST", "/api/corpus/import", { text: "not an archive" })
+      const imported = try call(handler, "POST", "/api/corpus/import", { text: ARCHIVE, handle: "@fucory" })
+      const corpusPage = try call(handler, "GET", "/api/corpus")
+      const derived = try call(handler, "POST", "/api/voice/derive")
+      const bad = try call(handler, "POST", "/api/compose", { thoughtId: "missing" })
+      const lintBad = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: ["Let that sink in #ai"] })
+
+      try Effect.try(() => {
+        assert.strictEqual(empty.status, 200)
+        assert.strictEqual(deriveEmpty.status, 409)
+        assert.strictEqual(thought.status, 200)
+        assert.strictEqual(composed.status, 200)
+        const result = composed.json["result"] as {
+          passed: boolean
+          best: { draft: { posts: ReadonlyArray<string> } }
+        }
+        assert.strictEqual(result.passed, true)
+        assert.strictEqual(result.best.draft.posts[0], drafts.candidates[0]?.posts[0])
+        assert.strictEqual(badInstant.status, 400)
+        assert.strictEqual(scheduled.status, 200)
+        assert.strictEqual(scheduled.json["at"], "2020-01-01T17:00:00.000Z")
+        assert.strictEqual(postedNow.status, 200)
+        assert.strictEqual(doublePost.status, 409)
+        assert.strictEqual(poster.posted.length, 1)
+        const outcomes = publishAfterPost.json["outcomes"] as ReadonlyArray<unknown>
+        assert.strictEqual(outcomes.length, 0)
+        const schedule = state.json["schedule"] as ReadonlyArray<{ status: string }>
+        assert.strictEqual(schedule.length, 1)
+        assert.strictEqual(schedule[0]?.status, "posted")
+        const workspace = state.json["workspace"] as { drafts: ReadonlyArray<{ status: string }> }
+        assert.strictEqual(workspace.drafts[0]?.status, "posted")
+        assert.strictEqual(badArchive.status, 400)
+        assert.strictEqual(imported.status, 200)
+        assert.strictEqual(imported.json["handle"], "fucory")
+        assert.strictEqual((imported.json["stats"] as { total: number }).total, 2)
+        // Post 1 has 10 + 0 + 2*20 = 50 engagement > Post 2's 30
+        const corpusPosts = corpusPage.json["posts"] as ReadonlyArray<{ id: string }>
+        assert.deepStrictEqual(corpusPosts.map((p) => p.id), ["1", "2"])
+        assert.strictEqual(derived.status, 200)
+        assert.strictEqual(derived.json["about"], "builds compilers")
+        assert.strictEqual(bad.status, 404)
+        assert.strictEqual(lintBad.status, 200)
+        const edited = lintBad.json["result"] as { passed: boolean }
+        assert.strictEqual(edited.passed, false)
+        assert.strictEqual(grok.requests.length, 5)
+      })
+    }
+  }))
+
+it.live("enforces CSRF, validates settings and bad JSON, and respects long format on editDraft", () =>
+  scoped(effect {
+    const longText = Array.from({ length: 120 }, () => "compiler").join(" ")
+    const longDrafts = { candidates: [{ angle: "long", posts: [longText] }] }
+    const grok = scripted([longDrafts, card(4), longDrafts.candidates[0], card(5)])
+    const poster = recording()
+    provide Layer.mergeAll(grok.layer, memoryStore, memoryWorkspace, memoryCorpus, poster.layer, FetchHttpClient.layer) {
+      const handler = try HttpRouter.toHttpEffect(app("<html>deck</html>"))
+
+      const noHeader = try call(handler, "POST", "/api/thoughts", { text: "blocked" }, {})
+      const evilOrigin = try call(
+        handler,
+        "POST",
+        "/api/thoughts",
+        { text: "blocked" },
+        { origin: "https://evil.example", host: "127.0.0.1:4040" },
+      )
+      const wrongPort = try call(
+        handler,
+        "POST",
+        "/api/thoughts",
+        { text: "blocked" },
+        { origin: "http://127.0.0.1:9999", host: "127.0.0.1:4040" },
+      )
+      const goodOrigin = try call(
+        handler,
+        "POST",
+        "/api/thoughts",
+        { text: "allowed via matching origin" },
+        { origin: "http://127.0.0.1:4040", host: "127.0.0.1:4040" },
+      )
+      const badJson = try callRaw(handler, "POST", "/api/thoughts", "{not json")
+      const badSettings = try call(handler, "PUT", "/api/settings", {
+        model: "grok-4.7",
+        variants: 0,
+        max: 280,
+        format: "single",
+        posts: 4,
+        search: [],
+        rubric: { name: "Default", gates: [] },
+      })
+
+      const thoughtId = String(goodOrigin.json["id"])
+      const composed = try call(handler, "POST", "/api/compose", { thoughtId, format: "long" })
+      const draftId = String(composed.json["id"])
+      const editedLong = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: [longText] })
+
+      try Effect.try(() => {
+        assert.strictEqual(noHeader.status, 403)
+        assert.strictEqual(evilOrigin.status, 403)
+        assert.strictEqual(wrongPort.status, 403)
+        assert.strictEqual(goodOrigin.status, 200)
+        assert.strictEqual(badJson.status, 400)
+        assert.strictEqual(badSettings.status, 400)
+        assert.strictEqual(composed.status, 200)
+        assert.strictEqual(editedLong.status, 200)
+        const result = editedLong.json["result"] as { passed: boolean }
+        assert.strictEqual(result.passed, true)
+      })
+    }
+  }))
+
+it.live("blocks DNS rebinding via Host header, sets clickjacking headers, enforces body limits and validates voice/prompts/rubric", () =>
+  scoped(effect {
+    const grok = scripted([])
+    const poster = recording()
+    provide Layer.mergeAll(grok.layer, memoryStore, memoryWorkspace, memoryCorpus, poster.layer, FetchHttpClient.layer) {
+      const handler = try HttpRouter.toHttpEffect(app("<html>deck</html>"))
+
+      const pageOk = try call(handler, "GET", "/", undefined, { host: "127.0.0.1:4040" })
+      const pageRebind = try call(handler, "GET", "/", undefined, { host: "evil.example:4040" })
+      const stateRebind = try call(handler, "GET", "/api/state", undefined, { host: "evil.example:4040" })
+      const hostInjection = try call(handler, "GET", "/api/state", undefined, { host: "localhost@evil.example" })
+      const upperOrigin = try call(
+        handler,
+        "POST",
+        "/api/thoughts",
+        { text: "case-insensitive host" },
+        { origin: "http://LOCALHOST:4040", host: "localhost:4040" },
+      )
+      const defaultPortOrigin = try call(
+        handler,
+        "POST",
+        "/api/thoughts",
+        { text: "default port normalized" },
+        { origin: "http://localhost", host: "localhost:80" },
+      )
+      const oversizedHeader = try callRaw(
+        handler,
+        "POST",
+        "/api/thoughts",
+        "{\"text\":\"small\"}",
+        { "x-fucory-deck": "1", "content-length": String(DEFAULT_MAX_BODY_BYTES + 1) },
+      )
+      const hugePayload = try Effect.try(() => JSON.stringify({ text: "x".repeat(DEFAULT_MAX_BODY_BYTES + 16) }))
+      const oversizedBody = try callRaw(handler, "POST", "/api/thoughts", hugePayload)
+      const emptyRubric = try call(handler, "PUT", "/api/settings", {
+        model: "grok-4.7",
+        variants: 6,
+        max: 280,
+        format: "single",
+        posts: 4,
+        search: [],
+        rubric: { name: "Empty", gates: [] },
+      })
+      const badGateValue = try call(handler, "PUT", "/api/settings", {
+        model: "grok-4.7",
+        variants: 6,
+        max: 280,
+        format: "single",
+        posts: 4,
+        search: [],
+        rubric: { name: "Bad", gates: [{ dimension: "overall", op: ">=", value: 9 }] },
+      })
+      const emptyVoiceAbout = try call(handler, "PUT", "/api/voice", {
+        name: "Will",
+        about: "   ",
+        never: [],
+        examples: [],
+      })
+      const emptyPrompt = try call(handler, "PUT", "/api/prompts", {
+        draft: " ",
+        judge: "ok",
+        humanize: "ok",
+      })
+
+      try Effect.try(() => {
+        assert.strictEqual(pageOk.status, 200)
+        assert.strictEqual(pageOk.headers["x-frame-options"], "DENY")
+        assert.strictEqual(pageOk.headers["x-content-type-options"], "nosniff")
+        assert.strictEqual(pageRebind.status, 403)
+        assert.strictEqual(stateRebind.status, 403)
+        assert.strictEqual(hostInjection.status, 403)
+        assert.strictEqual(upperOrigin.status, 200)
+        assert.strictEqual(defaultPortOrigin.status, 200)
+        assert.strictEqual(oversizedHeader.status, 413)
+        assert.strictEqual(oversizedBody.status, 413)
+        assert.strictEqual(emptyRubric.status, 400)
+        assert.strictEqual(badGateValue.status, 400)
+        assert.strictEqual(emptyVoiceAbout.status, 400)
+        assert.strictEqual(emptyPrompt.status, 400)
+      })
+    }
+  }))
+
+it.live("prevents concurrent unscheduled double-posts, records partial thread failure, and blocks cancelling/rescheduling posted drafts", () =>
+  scoped(effect {
+    const posted: Array<ReadonlyArray<string>> = []
+    const slowPoster = Layer.succeed(Poster, {
+      effect post(posts) {
+        try sleep(Duration.millis(25))
+        posted.push(posts)
+        return { ids: ["x-1"], urls: ["https://x.com/i/status/x-1"] }
+      },
+    })
+    const grok = scripted([
+      drafts,
+      card(4),
+      drafts.candidates[0],
+      card(5),
+      drafts,
+      card(4),
+      drafts.candidates[0],
+      card(5),
+    ])
+    provide Layer.mergeAll(grok.layer, memoryStore, memoryWorkspace, memoryCorpus, slowPoster, FetchHttpClient.layer) {
+      const handler = try HttpRouter.toHttpEffect(app("<html>deck</html>"))
+      const thought = try call(handler, "POST", "/api/thoughts", { text: "race test" })
+      const thoughtId = String(thought.json["id"])
+      const composed = try call(handler, "POST", "/api/compose", { thoughtId })
+      const draftId = String(composed.json["id"])
+
+      // Two concurrent post-now calls on an UNSCHEDULED draft must only post once.
+      const [firstPost, secondPost] = try Effect.all(
+        [call(handler, "POST", `/api/drafts/${draftId}/post`), call(handler, "POST", `/api/drafts/${draftId}/post`)],
+        { concurrency: "unbounded" },
+      )
+
+      // Schedule a second draft, publish it on schedule, then verify cancel & reschedule are rejected (409).
+      const composed2 = try call(handler, "POST", "/api/compose", { thoughtId })
+      const draft2Id = String(composed2.json["id"])
+      const sched = try call(handler, "POST", `/api/drafts/${draft2Id}/schedule`, { at: "2020-01-01T00:00:00Z" })
+      const schedId = String(sched.json["id"])
+      const pub = try call(handler, "POST", "/api/publish-due")
+      const cancelPosted = try call(handler, "POST", `/api/schedule/${schedId}/cancel`)
+      const reschedulePosted = try call(handler, "POST", `/api/drafts/${draft2Id}/schedule`, {
+        at: "2027-01-01T00:00:00Z",
+      })
+
+      try Effect.try(() => {
+        const statuses = [firstPost.status, secondPost.status].sort((a, b) => a - b)
+        assert.deepStrictEqual(statuses, [200, 409])
+        assert.strictEqual(posted.length, 2)
+        assert.strictEqual(pub.status, 200)
+        assert.strictEqual(cancelPosted.status, 409)
+        assert.strictEqual(reschedulePosted.status, 409)
+      })
+    }
+
+    // Mid-thread failure during postDraftNow on a scheduled draft records failed + partial postedIds.
+    const failingPoster = Layer.succeed(Poster, {
+      effect post() {
+        throw new PostError({ reason: "part 2 failed", status: 403, postedIds: ["partial-1"] })
+      },
+    })
+    const grok2 = scripted([drafts, card(4), drafts.candidates[0], card(5)])
+    provide Layer.mergeAll(grok2.layer, memoryStore, memoryWorkspace, memoryCorpus, failingPoster, FetchHttpClient.layer) {
+      const handler = try HttpRouter.toHttpEffect(app("<html>deck</html>"))
+      const thought = try call(handler, "POST", "/api/thoughts", { text: "partial thread" })
+      const composed = try call(handler, "POST", "/api/compose", { thoughtId: String(thought.json["id"]) })
+      const draftId = String(composed.json["id"])
+      try call(handler, "POST", `/api/drafts/${draftId}/schedule`, { at: "2020-01-01T00:00:00Z" })
+      const failedPost = try call(handler, "POST", `/api/drafts/${draftId}/post`)
+      const stateAfter = try call(handler, "GET", "/api/state")
+      const dueAfter = try call(handler, "POST", "/api/publish-due")
+      try Effect.try(() => {
+        assert.strictEqual(failedPost.status, 500)
+        const schedList = stateAfter.json["schedule"] as ReadonlyArray<{
+          status: string
+          postedIds: ReadonlyArray<string>
+        }>
+        assert.strictEqual(schedList[0]?.status, "failed")
+        assert.deepStrictEqual(schedList[0]?.postedIds, ["partial-1"])
+        assert.strictEqual((dueAfter.json["outcomes"] as ReadonlyArray<unknown>).length, 0)
+      })
+    }
+  }))
+
+const ORIGIN_ARCHIVE =
+  `window.YTD.tweets.part0 = [{"tweet":{"id_str":"1","full_text":"every DSL is a confession about what the team couldn't agree on in plain code.","created_at":"Sun Oct 14 20:19:24 +0000 2018","favorite_count":"300","retweet_count":"40","reply_count":"0"}},{"tweet":{"id_str":"2","full_text":"measured 40% faster after deleting one stale cache in the build pipeline.","created_at":"Mon Oct 15 20:19:24 +0000 2018","favorite_count":"290","retweet_count":"40","reply_count":"20"}}]`
+
+it.live("drives the whole deck through its API (routes, cancel, discard, origins)", () =>
   Effect.provide(
     scoped(effect {
       const grok = scripted([drafts, card(4), drafts.candidates[0], card(5), {
@@ -85,7 +427,7 @@ it.live("drives the whole deck through its API", () =>
           at: "2026-12-02 09:00 America/Los_Angeles",
         })
         const state = try call(handler, "GET", "/api/state")
-        const imported = try call(handler, "POST", "/api/corpus/import", { text: ARCHIVE, handle: "@fucory" })
+        const imported = try call(handler, "POST", "/api/corpus/import", { text: ORIGIN_ARCHIVE, handle: "@fucory" })
         const corpusPage = try call(handler, "GET", "/api/corpus")
         const derived = try call(handler, "POST", "/api/voice/derive")
         const bad = try call(handler, "POST", "/api/compose", { thoughtId: "missing" })

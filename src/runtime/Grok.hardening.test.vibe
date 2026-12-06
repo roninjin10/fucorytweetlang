@@ -1,0 +1,209 @@
+import { assert, it } from "@effect/vitest"
+import {
+  citationsOf,
+  Grok,
+  GrokError,
+  GrokLive,
+  type GrokRequest,
+  incompleteReason,
+  normalizeBaseUrl,
+  outputText,
+  refusalText,
+  requestBody,
+} from "./Grok.vibe"
+
+const sampleRequest: GrokRequest = {
+  model: "grok-4.7",
+  system: "be brief",
+  user: "draft one",
+  schemaName: "drafts",
+  schema: { type: "object" },
+  search: ["x"],
+  effort: "low",
+}
+
+function fakeHttp(
+  handler: (request: HttpClientRequest.HttpClientRequest, url: URL) => HttpServerResponse.HttpServerResponse!never,
+) {
+  return Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request, url) =>
+      effect {
+        const res = try handler(request, url)
+        return HttpClientResponse.fromWeb(request, HttpServerResponse.toWeb(res))
+      }
+    ),
+  )
+}
+
+effect function jsonResponse(body: unknown, status: number = 200, headers: Record<string, string> = {}) {
+  return HttpServerResponse.json(body, { status, headers }) catch () =>
+    HttpServerResponse.text("{}", { status, headers: { "content-type": "application/json", ...headers } })
+}
+
+it.effect("normalizes base URLs and parses response shapes", effect () => {
+  try Effect.try(() => {
+    assert.strictEqual(normalizeBaseUrl("https://api.x.ai/v1///"), "https://api.x.ai/v1")
+    assert.strictEqual(
+      outputText({
+        output: [{ type: "message", content: [{ type: "output_text", text: "{\"a\":1}" }] }],
+      }),
+      "{\"a\":1}",
+    )
+    assert.strictEqual(
+      refusalText({
+        output: [{ type: "message", content: [{ type: "refusal", refusal: "cannot comply" }] }],
+      }),
+      "cannot comply",
+    )
+    assert.strictEqual(
+      incompleteReason({ status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }),
+      "max_output_tokens",
+    )
+    assert.deepStrictEqual(citationsOf({ citations: ["https://x.com/a", 42] }), ["https://x.com/a"])
+    const body = requestBody(sampleRequest)
+    assert.deepStrictEqual(body["tools"], [{ type: "x_search" }])
+  })
+})
+
+it.live("strips trailing slash from XAI_BASE_URL and returns parsed JSON", () =>
+  effect {
+    const seenUrls: Array<string> = []
+    const http = fakeHttp((_request, url) => {
+      seenUrls.push(url.toString())
+      return jsonResponse({
+        output: [{ type: "message", content: [{ type: "output_text", text: "{\"ok\":true}" }] }],
+        citations: ["https://x.com/i/status/1"],
+      })
+    })
+    const config = ConfigProvider.layer(
+      ConfigProvider.fromEnvRecord({ XAI_API_KEY: "test-key", XAI_BASE_URL: "https://mock.x.ai/v1//" }),
+    )
+    provide Layer.mergeAll(Layer.provide(GrokLive, http), config) {
+      const reply = try (try Grok).complete(sampleRequest)
+      try Effect.try(() => {
+        assert.deepStrictEqual(seenUrls, ["https://mock.x.ai/v1/responses"])
+        assert.deepStrictEqual(reply.json, { ok: true })
+        assert.deepStrictEqual(reply.citations, ["https://x.com/i/status/1"])
+      })
+    }
+  })
+
+it.live("surfaces HTTP error body and status without retrying 400", () =>
+  effect {
+    let calls = 0
+    const http = fakeHttp(() => {
+      calls += 1
+      return jsonResponse({ error: { message: "unknown model grok-99" } }, 400)
+    })
+    const config = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ XAI_API_KEY: "test-key" }))
+    provide Layer.mergeAll(Layer.provide(GrokLive, http), config) {
+      const outcome = try exit((try Grok).complete(sampleRequest))
+      try Effect.try(() => {
+        assert.strictEqual(calls, 1)
+        assert.strictEqual(Exit.isFailure(outcome), true)
+        if (Exit.isFailure(outcome)) {
+          const err = Cause.squash(outcome.cause)
+          assert.ok(err instanceof GrokError)
+          if (err instanceof GrokError) {
+            assert.strictEqual(err.status, 400)
+            assert.ok(err.reason.includes("unknown model grok-99"))
+          }
+        }
+      })
+    }
+  })
+
+it.live("reports refusal and incomplete responses explicitly", () =>
+  effect {
+    const refusalHttp = fakeHttp(() =>
+      jsonResponse({
+        output: [{ type: "message", content: [{ type: "refusal", refusal: "policy block" }] }],
+      })
+    )
+    const incompleteHttp = fakeHttp(() =>
+      jsonResponse({
+        status: "incomplete",
+        incomplete_details: { reason: "max_output_tokens" },
+        output: [{ type: "message", content: [{ type: "output_text", text: "{\"partial" }] }],
+      })
+    )
+    const config = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ XAI_API_KEY: "test-key" }))
+
+    provide Layer.mergeAll(Layer.provide(GrokLive, refusalHttp), config) {
+      const outcome = try exit((try Grok).complete(sampleRequest))
+      try Effect.try(() => {
+        assert.strictEqual(Exit.isFailure(outcome), true)
+        if (Exit.isFailure(outcome)) {
+          const err = Cause.squash(outcome.cause)
+          assert.ok(err instanceof GrokError && err.reason.includes("policy block"))
+        }
+      })
+    }
+
+    provide Layer.mergeAll(Layer.provide(GrokLive, incompleteHttp), config) {
+      const outcome = try exit((try Grok).complete(sampleRequest))
+      try Effect.try(() => {
+        assert.strictEqual(Exit.isFailure(outcome), true)
+        if (Exit.isFailure(outcome)) {
+          const err = Cause.squash(outcome.cause)
+          assert.ok(err instanceof GrokError && err.reason.includes("max_output_tokens"))
+        }
+      })
+    }
+  })
+
+it.live("retries 429 and 503 with bounded attempts", () =>
+  effect {
+    let calls = 0
+    const http = fakeHttp(() => {
+      calls += 1
+      if (calls === 1) return jsonResponse({ error: "rate limited" }, 429, { "retry-after": "0" })
+      if (calls === 2) return jsonResponse({ error: "unavailable" }, 503, { "retry-after": "0" })
+      return jsonResponse({
+        output: [{ type: "message", content: [{ type: "output_text", text: "{\"retried\":true}" }] }],
+      })
+    })
+    const config = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ XAI_API_KEY: "test-key" }))
+    provide Layer.mergeAll(Layer.provide(GrokLive, http), config) {
+      const reply = try (try Grok).complete(sampleRequest)
+      try Effect.try(() => {
+        assert.strictEqual(calls, 3)
+        assert.deepStrictEqual(reply.json, { retried: true })
+      })
+    }
+  })
+
+it.live("rejects blank XAI_API_KEY and falls back blank XAI_BASE_URL to default", () =>
+  effect {
+    const seenUrls: Array<string> = []
+    const http = fakeHttp((_request, url) => {
+      seenUrls.push(url.toString())
+      return jsonResponse({
+        output: [{ type: "message", content: [{ type: "output_text", text: "{\"ok\":true}" }] }],
+      })
+    })
+    const blankKey = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ XAI_API_KEY: "   " }))
+    provide Layer.mergeAll(Layer.provide(GrokLive, http), blankKey) {
+      const outcome = try exit((try Grok).complete(sampleRequest))
+      try Effect.try(() => {
+        assert.strictEqual(Exit.isFailure(outcome), true)
+        assert.strictEqual(seenUrls.length, 0)
+        if (Exit.isFailure(outcome)) {
+          const err = Cause.squash(outcome.cause)
+          assert.ok(err instanceof GrokError && err.reason.includes("empty"))
+        }
+      })
+    }
+
+    const blankBase = ConfigProvider.layer(
+      ConfigProvider.fromEnvRecord({ XAI_API_KEY: "test-key", XAI_BASE_URL: "   " }),
+    )
+    provide Layer.mergeAll(Layer.provide(GrokLive, http), blankBase) {
+      const reply = try (try Grok).complete(sampleRequest)
+      try Effect.try(() => {
+        assert.deepStrictEqual(seenUrls, ["https://api.x.ai/v1/responses"])
+        assert.deepStrictEqual(reply.json, { ok: true })
+      })
+    }
+  })

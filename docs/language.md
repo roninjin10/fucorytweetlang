@@ -7,14 +7,15 @@ fucorytweetlang is a superset of [VibeLang](https://vibelang.sh). A `.tweet` fil
 ```
 program      := (declaration | vibelang-line)*
 declaration  := "export"? kind Name header? "{" statement* "}"
+              | "export"? "thought" Name string
 kind         := "voice" | "thought" | "rubric" | "tweet" | "thread" | "schedule"
 header       := "from" Name              -- tweet, thread: the thought to compose from
               | string                   -- tweet, thread, thought: an inline thought
 statement    := key argument* ("\n" | ";")
-argument     := string | number | Name | ">=" | "<=" | ","
+argument     := string | number | Name | ">=" | "<=" | "," | ":" | "="
 ```
 
-A declaration is recognised only when a line starts (after indentation) with one of the six keywords followed by a name and then `{`, `from`, or a string. `thought.text`, `schedule(…)` and `const tweet = …` are ordinary VibeLang.
+A declaration is recognised at top level whenever a line starts (after optional indentation and optional `export`) with one of the six keywords followed by whitespace and an identifier name. It takes `{ ... }` (with an optional `from Name` or inline string header), or for `thought` an inline string alone without braces. `thought.text`, `schedule(…)` and `const tweet = …` are ordinary VibeLang.
 
 Comments (`//`, `/* */`) are allowed inside bodies. Strings are double, single or backtick quoted with the usual escapes.
 

@@ -1,0 +1,119 @@
+import { assert, it } from "@effect/vitest"
+import { pullOwnPosts } from "./Pull.vibe"
+import { PostError } from "./X.vibe"
+
+function fakeHttp(
+  handler: (request: HttpClientRequest.HttpClientRequest, url: URL) => HttpServerResponse.HttpServerResponse!never,
+) {
+  return Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request, url) =>
+      effect {
+        const res = try handler(request, url)
+        return HttpClientResponse.fromWeb(request, HttpServerResponse.toWeb(res))
+      }
+    ),
+  )
+}
+
+effect function jsonResponse(body: unknown, status: number = 200, headers: Record<string, string> = {}) {
+  return HttpServerResponse.json(body, { status, headers }) catch () =>
+    HttpServerResponse.text("{}", { status, headers: { "content-type": "application/json", ...headers } })
+}
+
+it.live("url-encodes pagination_token, retries 429 and slices results to limit", () =>
+  effect {
+    const urls: Array<string> = []
+    let tweetPageCalls = 0
+    const http = fakeHttp((_request, url) => {
+      urls.push(url.toString())
+      if (url.pathname.endsWith("/users/me")) {
+        return jsonResponse({ data: { id: "42", username: "fucory" } })
+      }
+      tweetPageCalls += 1
+      if (tweetPageCalls === 1) {
+        return jsonResponse({ detail: "rate limit" }, 429, { "retry-after": "0" })
+      }
+      if (tweetPageCalls === 2) {
+        return jsonResponse({
+          data: [
+            { id: "1", text: "first", created_at: "2026-11-30T10:00:00.000Z", public_metrics: { like_count: 10 } },
+            { id: "2", text: "second", created_at: "2026-11-29T10:00:00.000Z", public_metrics: { like_count: 5 } },
+          ],
+          meta: { next_token: "tok+a/b=c&d" },
+        })
+      }
+      return jsonResponse({
+        data: [
+          { id: "3", text: "third", created_at: "2026-11-28T10:00:00.000Z", public_metrics: { like_count: 2 } },
+          { id: "4", text: "fourth", created_at: "2026-11-27T10:00:00.000Z", public_metrics: { like_count: 1 } },
+        ],
+        meta: {},
+      })
+    })
+    const config = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ X_ACCESS_TOKEN: "token-abc" }))
+    provide Layer.mergeAll(http, config) {
+      const pulled = try pullOwnPosts(3)
+      try Effect.try(() => {
+        assert.strictEqual(pulled.handle, "fucory")
+        assert.deepStrictEqual(pulled.posts.map((post) => post.id), ["1", "2", "3"])
+        assert.ok(urls.some((u) => u.includes("pagination_token=tok%2Ba%2Fb%3Dc%26d")))
+      })
+    }
+  })
+
+it.live("surfaces HTTP error body and status on non-2xx responses", () =>
+  effect {
+    const http = fakeHttp(() => jsonResponse({ detail: "Unauthorized token" }, 401))
+    const config = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ X_ACCESS_TOKEN: "bad-token" }))
+    provide Layer.mergeAll(http, config) {
+      const outcome = try exit(pullOwnPosts(10))
+      try Effect.try(() => {
+        assert.strictEqual(Exit.isFailure(outcome), true)
+        if (Exit.isFailure(outcome)) {
+          const err = Cause.squash(outcome.cause)
+          assert.ok(err instanceof PostError)
+          if (err instanceof PostError) {
+            assert.strictEqual(err.status, 401)
+            assert.ok(err.reason.includes("Unauthorized token"))
+          }
+        }
+      })
+    }
+  })
+
+it.live("guards against repeated next_token loops, deduplicates ids and rejects blank tokens", () =>
+  effect {
+    let pages = 0
+    const http = fakeHttp((_request, url) => {
+      if (url.pathname.endsWith("/users/me")) return jsonResponse({ data: { id: "42", username: "fucory" } })
+      pages += 1
+      return jsonResponse({
+        data: [
+          { id: "1", text: "first", created_at: "2026-11-30T10:00:00.000Z", public_metrics: { like_count: 10 } },
+          { id: "1", text: "duplicate", created_at: "2026-11-30T10:00:00.000Z", public_metrics: { like_count: 10 } },
+        ],
+        meta: { next_token: "stuck-token" },
+      })
+    })
+    const config = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ X_ACCESS_TOKEN: "token-abc" }))
+    provide Layer.mergeAll(http, config) {
+      const pulled = try pullOwnPosts(20)
+      try Effect.try(() => {
+        assert.strictEqual(pages, 2)
+        assert.deepStrictEqual(pulled.posts.map((post) => post.id), ["1"])
+      })
+    }
+
+    const blankConfig = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ X_ACCESS_TOKEN: "   " }))
+    provide Layer.mergeAll(http, blankConfig) {
+      const outcome = try exit(pullOwnPosts(5))
+      try Effect.try(() => {
+        assert.strictEqual(Exit.isFailure(outcome), true)
+        if (Exit.isFailure(outcome)) {
+          const err = Cause.squash(outcome.cause)
+          assert.ok(err instanceof PostError && err.reason.includes("empty"))
+        }
+      })
+    }
+  })

@@ -41,13 +41,15 @@
   "files": [
     "bin",
     "dist",
+    "docs",
     "src",
     "SKILL.md",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "vibe",
+    "clean": "node -e \"import('node:fs').then((fs) => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "build": "node -e \"import('node:fs').then((fs) => fs.rmSync('dist', { recursive: true, force: true }))\" && vibe",
     "dev": "node scripts/dev.mjs",
     "test": "vitest run",
     "test:fuzz": "vitest run test/fuzz.test.ts",

@@ -1,0 +1,90 @@
+import { assert, it } from "@effect/vitest"
+import { scripted } from "./Grok.vibe"
+import type { Scheduled, Scorecard, TweetSpec } from "./Model.vibe"
+import { DEFAULT_RUBRIC, DEFAULT_VOICE } from "./Model.vibe"
+import { runProgram } from "./Program.vibe"
+import { memoryStore, ScheduleStore } from "./Store.vibe"
+
+const makeSpec = (name: string): TweetSpec => ({
+  name,
+  thought: { name, text: `${name} thought` },
+  voice: DEFAULT_VOICE,
+  format: "single",
+  max: 280,
+  variants: 1,
+  rubric: DEFAULT_RUBRIC,
+  model: "grok-4.7",
+  search: [],
+})
+
+const card: Scorecard = {
+  scores: [
+    { dimension: "specificity", score: 4, note: "" },
+    { dimension: "hook", score: 4, note: "" },
+    { dimension: "insight", score: 4, note: "" },
+    { dimension: "voice", score: 4, note: "" },
+    { dimension: "clarity", score: 4, note: "" },
+    { dimension: "slop", score: 1, note: "" },
+    { dimension: "overall", score: 4, note: "" },
+  ],
+  verdict: "publish",
+  strongestLine: "line",
+  fix: "",
+}
+
+const cleanDraft = (text: string) => ({
+  candidates: [{ angle: "plain", posts: [text] }],
+})
+
+it.live("runs multiple specs and enqueues schedules cleanly in json mode", () =>
+  effect {
+    const firstSpec = makeSpec("First")
+    const secondSpec = makeSpec("Second")
+    const sched: Scheduled = { name: "Morning", spec: firstSpec, at: "2026-12-02 09:00 America/Los_Angeles" }
+    const grok = scripted([
+      cleanDraft("we cut compile time 40% by deleting one stale cache file."),
+      card,
+      { angle: "plain", posts: ["we cut compile time 40% by deleting one stale cache file."] },
+      card,
+      cleanDraft("every DSL is a confession about what a team could not agree on in code."),
+      card,
+      { angle: "plain", posts: ["every DSL is a confession about what a team could not agree on in code."] },
+      card,
+    ])
+    provide Layer.mergeAll(grok.layer, memoryStore) {
+      const report = try runProgram(
+        { First: firstSpec, Second: secondSpec, Morning: sched },
+        { json: true, schedule: true },
+      )
+      const stored = try (try ScheduleStore).all()
+      try Effect.try(() => {
+        assert.strictEqual(report.results.length, 2)
+        assert.strictEqual(report.scheduled.length, 1)
+        assert.strictEqual(stored.length, 1)
+        assert.strictEqual(stored[0]?.spec, "First")
+      })
+    }
+  })
+
+it.live("composes and caches unexported specs referenced by multiple schedules", () =>
+  effect {
+    const privateSpec = makeSpec("Private")
+    const schedA: Scheduled = { name: "Morning", spec: privateSpec, at: "2026-12-02 09:00 America/Los_Angeles" }
+    const schedB: Scheduled = { name: "Afternoon", spec: privateSpec, at: "2026-12-02 15:00 America/Los_Angeles" }
+    const grok = scripted([
+      cleanDraft("we cut compile time 40% by deleting one stale cache file."),
+      card,
+      { angle: "plain", posts: ["we cut compile time 40% by deleting one stale cache file."] },
+      card,
+    ])
+    provide Layer.mergeAll(grok.layer, memoryStore) {
+      const report = try runProgram({ Morning: schedA, Afternoon: schedB }, { json: true, schedule: true })
+      const stored = try (try ScheduleStore).all()
+      try Effect.try(() => {
+        assert.strictEqual(grok.requests.length, 4)
+        assert.strictEqual(report.results.length, 1)
+        assert.strictEqual(report.scheduled.length, 2)
+        assert.strictEqual(stored.length, 2)
+      })
+    }
+  })

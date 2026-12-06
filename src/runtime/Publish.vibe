@@ -3,7 +3,7 @@
 import type { ScheduledPost } from "./Model.vibe"
 import { due, toIso } from "./Schedule.vibe"
 import { ScheduleStore, update } from "./Store.vibe"
-import { Poster } from "./X.vibe"
+import { Poster, PostError } from "./X.vibe"
 
 export schema PublishOutcome {
   id: string
@@ -18,20 +18,33 @@ export schema PublishReport {
 }
 
 effect function publishOne(post: ScheduledPost) {
-  const poster = try Poster
-  const outcome = try exit(poster.post(post.posts))
-  const handled = match (outcome) {
-    when Exit.Success(let posted): effect {
-      try update({ ...post, status: "posted", postedIds: posted.ids })
-      return { id: post.id, status: "posted", urls: posted.urls } satisfies PublishOutcome
-    };
-    when Exit.Failure(let cause): effect {
-      const reason = Cause.pretty(cause)
-      try update({ ...post, status: "failed", error: reason })
-      return { id: post.id, status: "failed", urls: [], error: reason } satisfies PublishOutcome
-    };
-  }
-  return try handled
+  const store = try ScheduleStore
+  const claimed = try store.tryClaim(post.id)
+  if (claimed === undefined) return undefined
+  return try Effect.ensuring(
+    effect {
+      const poster = try Poster
+      const outcome = try exit(poster.post(claimed.posts))
+      const handled = match (outcome) {
+        when Exit.Success(let posted): effect {
+          try update({ ...claimed, status: "posted", postedIds: posted.ids })
+          return { id: claimed.id, status: "posted", urls: posted.urls } satisfies PublishOutcome
+        };
+        when Exit.Failure(let cause): effect {
+          if (Cause.hasInterruptsOnly(cause)) return try Effect.failCause(cause)
+          const squashed = Cause.squash(cause)
+          const partialIds = squashed instanceof PostError && squashed.postedIds !== undefined
+            ? squashed.postedIds
+            : claimed.postedIds
+          const reason = Cause.pretty(cause)
+          try update({ ...claimed, status: "failed", postedIds: partialIds, error: reason })
+          return { id: claimed.id, status: "failed", urls: [], error: reason } satisfies PublishOutcome
+        };
+      }
+      return try handled
+    },
+    store.releaseClaim(post.id),
+  )
 }
 
 // Posts every pending post whose instant has passed, oldest first.
@@ -40,6 +53,9 @@ export effect function publishDue() {
   const now = try Clock.currentTimeMillis
   const posts = due(try store.all(), now)
   const outcomes: Array<PublishOutcome> = []
-  for (const post of posts) outcomes.push(try publishOne(post))
+  for (const post of posts) {
+    const outcome = try publishOne(post)
+    if (outcome !== undefined) outcomes.push(outcome)
+  }
   return { at: toIso(now), outcomes } satisfies PublishReport
 }

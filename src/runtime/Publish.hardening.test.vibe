@@ -1,0 +1,76 @@
+import { assert, it } from "@effect/vitest"
+import type { ScheduledPost } from "./Model.vibe"
+import { publishDue } from "./Publish.vibe"
+import { enqueue, memoryStore, ScheduleStore } from "./Store.vibe"
+import { Poster, PostError, recording } from "./X.vibe"
+
+const scheduled = (id: string, at: string, posts: ReadonlyArray<string> = ["hello"]): ScheduledPost => ({
+  id,
+  spec: "Spec",
+  posts,
+  at,
+  status: "pending",
+  createdAt: "2026-11-01T00:00:00.000Z",
+  postedIds: [],
+})
+
+it.live("publishes due posts oldest first and skips upcoming posts", () =>
+  effect {
+    const poster = recording()
+    provide Layer.mergeAll(memoryStore, poster.layer) {
+      try enqueue(scheduled("later-due", "2020-01-02T00:00:00.000Z", ["second"]))
+      try enqueue(scheduled("earlier-due", "2020-01-01T00:00:00.000Z", ["first"]))
+      try enqueue(scheduled("future", "2099-01-01T00:00:00.000Z", ["not yet"]))
+      const report = try publishDue()
+      const all = try (try ScheduleStore).all()
+      try Effect.try(() => {
+        assert.deepStrictEqual(report.outcomes.map((o) => o.id), ["earlier-due", "later-due"])
+        assert.deepStrictEqual(poster.posted, [["first"], ["second"]])
+        const future = all.find((p) => p.id === "future")
+        assert.strictEqual(future?.status, "pending")
+      })
+    }
+  })
+
+it.live("prevents double-posting under concurrent publishDue calls", () =>
+  effect {
+    const posted: Array<ReadonlyArray<string>> = []
+    const slowPoster = Layer.succeed(Poster, {
+      effect post(posts) {
+        try sleep(Duration.millis(25))
+        posted.push(posts)
+        return { ids: ["x-1"], urls: ["https://x.com/i/status/x-1"] }
+      },
+    })
+    provide Layer.mergeAll(memoryStore, slowPoster) {
+      try enqueue(scheduled("only-once", "2020-01-01T00:00:00.000Z", ["unique post"]))
+      const [first, second] = try Effect.all([publishDue(), publishDue()], { concurrency: "unbounded" })
+      const all = try (try ScheduleStore).all()
+      try Effect.try(() => {
+        assert.strictEqual(posted.length, 1)
+        assert.strictEqual(first.outcomes.length + second.outcomes.length, 1)
+        assert.strictEqual(all[0]?.status, "posted")
+        assert.deepStrictEqual(all[0]?.postedIds, ["x-1"])
+      })
+    }
+  })
+
+it.live("preserves partial thread postedIds when posting fails mid-thread", () =>
+  effect {
+    const failingPoster = Layer.succeed(Poster, {
+      effect post() {
+        throw new PostError({ reason: "post 2 rejected", status: 403, postedIds: ["partial-1"] })
+      },
+    })
+    provide Layer.mergeAll(memoryStore, failingPoster) {
+      try enqueue(scheduled("thread-1", "2020-01-01T00:00:00.000Z", ["one", "two"]))
+      const report = try publishDue()
+      const all = try (try ScheduleStore).all()
+      try Effect.try(() => {
+        assert.strictEqual(report.outcomes.length, 1)
+        assert.strictEqual(report.outcomes[0]?.status, "failed")
+        assert.strictEqual(all[0]?.status, "failed")
+        assert.deepStrictEqual(all[0]?.postedIds, ["partial-1"])
+      })
+    }
+  })
