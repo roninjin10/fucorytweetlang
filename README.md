@@ -50,7 +50,7 @@ fucorytweetlang publish-due --live              # from cron, when the time comes
 The way to use fucorytweetlang is to hand your coding agent the prompt and let it learn the language:
 
 ```sh
-npx fucorytweetlang prompt | pbcopy     # or read SKILL.md
+fucorytweetlang prompt | pbcopy     # after the Install step below; or read SKILL.md
 ```
 
 The pieces fit together like this:
@@ -68,8 +68,18 @@ shower thought ──▶ draft ──▶ lint ──▶ judge ──▶ humanize
 
 ## Install
 
+fucorytweetlang is not on npm yet: the name returns 404, so `npx fucorytweetlang`, `npm install fucorytweetlang` and `bun add fucorytweetlang` fail. Until the first release, build it from a source checkout with [Bun](https://bun.sh):
+
 ```sh
-bun add fucorytweetlang      # or npm install fucorytweetlang
+git clone https://github.com/roninjin10/fucorytweetlang.git "$HOME/fucorytweetlang"
+(cd "$HOME/fucorytweetlang" && bun install --frozen-lockfile && bun run build)
+fucorytweetlang() { node "$HOME/fucorytweetlang/bin/fucorytweetlang.mjs" "$@"; }
+fucorytweetlang help
+```
+
+Every `fucorytweetlang` command in this document uses that shell function. Then set the Grok key:
+
+```sh
 export XAI_API_KEY=...        # Grok, from console.x.ai
 ```
 

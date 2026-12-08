@@ -9,36 +9,46 @@ You are using fucorytweetlang, a small language and CLI for composing posts on X
 
 ## Setup
 
+fucorytweetlang is not on npm yet: the name returns 404, so `npx fucorytweetlang`, `npm install fucorytweetlang` and `bun add fucorytweetlang` fail. Until the first release, build it from a source checkout with [Bun](https://bun.sh):
+
 ```sh
-npm install fucorytweetlang        # or: bun add fucorytweetlang
+git clone https://github.com/roninjin10/fucorytweetlang.git "$HOME/fucorytweetlang"
+(cd "$HOME/fucorytweetlang" && bun install --frozen-lockfile && bun run build)
+fucorytweetlang() { node "$HOME/fucorytweetlang/bin/fucorytweetlang.mjs" "$@"; }
+fucorytweetlang help
+```
+
+Every `fucorytweetlang` command below uses that shell function. Then set the keys:
+
+```sh
 export XAI_API_KEY=...             # Grok, from console.x.ai
 export X_ACCESS_TOKEN=...          # only for --live: OAuth 2.0 user token with tweet.read tweet.write users.read offline.access
 export X_HANDLE=yourhandle         # only for the URLs printed after posting
 ```
 
-Check the install with `npx fucorytweetlang help`.
+`fucorytweetlang help` prints the usage and confirms the build.
 
 ## Start with the person's own posts
 
 The voice is the biggest lever against slop, and the best voice comes from their real posts. Ask for the X archive (Settings → Your account → Download an archive of your data; it arrives as a zip within a day) or an `X_ACCESS_TOKEN`, then:
 
 ```sh
-npx fucorytweetlang tweets import ~/Downloads/twitter-2026-11-30.zip --handle theirhandle   # or data/tweets.js, or the folder
-npx fucorytweetlang tweets pull --limit 1000                                                 # the API route instead
-npx fucorytweetlang tweets stats                                                             # what came in, and the ten best posts
-npx fucorytweetlang voice derive --name Will                                                 # Grok writes about / sounds like / never from the evidence
+fucorytweetlang tweets import ~/Downloads/twitter-2026-11-30.zip --handle theirhandle   # or data/tweets.js, or the folder
+fucorytweetlang tweets pull --limit 1000                                                 # the API route instead
+fucorytweetlang tweets stats                                                             # what came in, and the ten best posts
+fucorytweetlang voice derive --name Will                                                 # Grok writes about / sounds like / never from the evidence
 ```
 
 `voice derive` saves the voice into the workspace (`.fucory/workspace.json`), so `draft`, `run` and the deck use it without `--voice`. The corpus's best posts are added to every draft as examples automatically.
 
 ## The deck
 
-`npx fucorytweetlang deck` serves a dashboard at http://localhost:4040. Columns: thoughts, drafts (text, seven scores, lint issues, verdict, fix, regenerate, edit, schedule, post), schedule, and the person's own posts by engagement. The agent panel edits the voice, the settings (model, variants, format, search, rubric gates) and the three system prompt templates (`{{voice}}`, `{{rules}}`, `{{format}}`, `{{banned}}`, `{{limit}}`, `{{dimensions}}`, `{{gate}}`), with regenerate to compare. Point the person at it when they want to steer the prompts themselves. Start it with `--live` only when they want the Post buttons to be real.
+`fucorytweetlang deck` serves a dashboard at http://localhost:4040. Columns: thoughts, drafts (text, seven scores, lint issues, verdict, fix, regenerate, edit, schedule, post), schedule, and the person's own posts by engagement. The agent panel edits the voice, the settings (model, variants, format, search, rubric gates) and the three system prompt templates (`{{voice}}`, `{{rules}}`, `{{format}}`, `{{banned}}`, `{{limit}}`, `{{dimensions}}`, `{{gate}}`), with regenerate to compare. Point the person at it when they want to steer the prompts themselves. Start it with `--live` only when they want the Post buttons to be real.
 
 ## The fastest path: shower thought to post
 
 ```sh
-npx fucorytweetlang draft "parking lots are the only place where everyone agrees the lines are the law" \
+fucorytweetlang draft "parking lots are the only place where everyone agrees the lines are the law" \
   --voice voice.json --variants 6 --max 240
 ```
 
