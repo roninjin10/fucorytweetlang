@@ -83,7 +83,7 @@ Every `fucorytweetlang` command in this document uses that shell function. Then 
 export XAI_API_KEY=...        # Grok, from console.x.ai
 ```
 
-For posting: `X_ACCESS_TOKEN` (an OAuth 2.0 user token with `tweet.read tweet.write users.read offline.access`) and `X_HANDLE` for the printed URLs. Node 22.22 or 24.11 and later.
+For posting: `X_ACCESS_TOKEN` (an OAuth 2.0 user token with `tweet.read tweet.write users.read offline.access`) and `X_HANDLE` for the printed URLs. Use Node 26.15.1 or later, 24.24.0 or later on 24.x, or 22.24.0 or later on 22.x.
 
 ## What you get
 
@@ -127,7 +127,7 @@ Grok is the one frontier model that can read X while it works: the Responses API
 ## How it is built
 
 - The compiler, runtime and CLI are written in VibeLang. Effect services for everything that touches the host, typed errors everywhere, `.ts` only for the two host calls no service covers.
-- Effect 4.1.1, pinned because the Smithers packages require it exactly.
+- Effect 4.2.1, aligned with the platform packages.
 - Tests run with `@effect/vitest` through `vibelang-vite`, with a scripted model and a recording poster. No test calls xAI or X.
 
 ```sh

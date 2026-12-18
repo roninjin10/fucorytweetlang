@@ -32,7 +32,7 @@ Read `node_modules/vibelang/skills/vibelang/SKILL.md` before editing a `.vibe` f
 
 ## Rules
 
-- Effect is pinned to 4.1.1 because the Smithers packages require it exactly.
+- Keep Effect and the platform packages on the same pinned version.
 - `.vibe` files reach the host only through Effect services. Put anything else in a `.ts` adapter with a `@throws` contract.
 - Every lint rule says why it exists and cites `docs/craft.md`.
 - Nothing posts without `--live`. Keep it that way.
