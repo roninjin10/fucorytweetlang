@@ -1,3 +1,4 @@
+import assert from "node:assert/strict"
 import { chromium } from "playwright-core"
 import { mkdirSync } from "node:fs"
 
@@ -22,6 +23,17 @@ await page.goto(deckUrl)
 await page.waitForSelector("#status:not(:empty)")
 await pause(1200)
 await shot("01-empty-deck")
+
+await page.setViewportSize({ width: 360, height: 720 })
+const toggle = page.getByRole("button", { name: "Agent", exact: true })
+await toggle.click()
+assert.equal(await toggle.getAttribute("aria-expanded"), "true")
+assert.equal(await page.evaluate(() => document.activeElement.id), "voiceName")
+assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+await page.keyboard.press("Escape")
+assert.equal(await toggle.getAttribute("aria-expanded"), "false")
+assert.equal(await page.evaluate(() => document.activeElement.id), "toggleAgent")
+await page.setViewportSize({ width: 1440, height: 900 })
 
 // import the archive through the file picker
 const chooser = page.waitForEvent("filechooser")

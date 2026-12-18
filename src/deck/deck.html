@@ -10,25 +10,34 @@
     --accent: #5aa9ff; --ok: #3ccf91; --warn: #f0b84a; --bad: #ff6b6b; --chip: #1f2a38;
     font-family: ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif;
   }
+  :root { color-scheme: dark; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
   header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
   header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: 0.2px; }
   header .status { color: var(--muted); font-size: 12px; }
   header .spacer { flex: 1; }
   button { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
-  button:hover { border-color: var(--accent); }
+  button:hover:not(:disabled), button[aria-expanded="true"] { border-color: var(--accent); background: var(--chip); }
+  button.primary:hover:not(:disabled) { background: #8cc4ff; }
+  button.danger:hover:not(:disabled) { border-color: var(--bad); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (prefers-reduced-motion: no-preference) {
+    button { transition: background-color 140ms, border-color 140ms; }
+    .toast.show { animation: show-toast 160ms ease-out; }
+    @keyframes show-toast { from { opacity: 0; translate: 0 6px; } }
+  }
   button.primary { background: var(--accent); color: #04121f; border-color: var(--accent); font-weight: 600; }
   button.danger { border-color: var(--bad); color: var(--bad); }
   button:disabled { opacity: 0.5; cursor: wait; }
   main { flex: 1; display: flex; overflow: hidden; }
-  .columns { flex: 1; display: flex; gap: 10px; padding: 10px; overflow-x: auto; }
-  .column { min-width: 340px; max-width: 420px; flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
-  .column h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
+  .columns { flex: 1; min-width: 0; scroll-snap-type: x proximity; scroll-padding: 10px; display: flex; gap: 10px; padding: 10px; overflow-x: auto; }
+  .column { min-width: min(340px, 100%); scroll-snap-align: start; max-width: 420px; flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
+  .column h2 { flex-wrap: wrap; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
   .column h2 .count { background: var(--chip); border-radius: 10px; padding: 1px 7px; font-size: 11px; }
   .column h2 .right { margin-left: auto; display: flex; gap: 6px; }
   .list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-  .card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 13px; line-height: 1.45; }
+  .card { overflow-wrap: anywhere; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 13px; line-height: 1.45; }
   .card .meta { color: var(--muted); font-size: 11px; margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; }
   .card .text { white-space: pre-wrap; word-break: break-word; }
   .card .actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
@@ -40,17 +49,28 @@
   textarea, input, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px; font-size: 13px; font-family: inherit; }
   textarea { resize: vertical; min-height: 60px; }
   textarea.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; min-height: 180px; }
-  .compose { padding: 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+  .column > .compose { padding: 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
   label { font-size: 11px; color: var(--muted); display: block; margin: 8px 0 3px; }
   aside { width: 380px; border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 12px; display: none; }
   aside.open { display: block; }
   aside h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 14px 0 6px; }
-  .row { display: flex; gap: 6px; } .row > * { flex: 1; }
+  .row { display: flex; gap: 6px; } .row > * { flex: 1; min-width: 0; }
   .small { font-size: 11px; color: var(--muted); }
   .toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--line); padding: 8px 14px; border-radius: 8px; font-size: 12px; display: none; max-width: 70vw; }
-  .toast.show { display: block; }
+  .toast.show { display: block; overflow-wrap: anywhere; pointer-events: none; }
   .thought.selected { border-color: var(--accent); }
   .empty { color: var(--muted); font-size: 12px; padding: 12px; text-align: center; }
+  @media (max-width: 740px) {
+    header { flex-wrap: wrap; padding: 10px; gap: 8px; }
+    header .status { order: 1; width: 100%; overflow-wrap: anywhere; }
+    main:has(aside.open) .columns { display: none; }
+    aside { width: 100%; border-left: 0; }
+    button { min-height: 36px; }
+    input, textarea, select { font-size: 16px; }
+    .column { overflow-y: auto; }
+    .column .list { flex: none; overflow: visible; }
+    .column h2 { position: sticky; top: 0; background: var(--panel); }
+  }
 </style>
 </head>
 <body>
@@ -59,15 +79,15 @@
   <span class="status" id="status">loading</span>
   <span class="spacer"></span>
   <button id="publishDue">Publish due</button>
-  <button id="toggleAgent">Agent</button>
+  <button id="toggleAgent" aria-expanded="false" aria-controls="agent">Agent</button>
 </header>
 <main>
   <div class="columns">
     <section class="column" id="thoughtsColumn">
       <h2>Thoughts <span class="count" id="thoughtsCount">0</span></h2>
       <div class="compose">
-        <textarea id="thoughtText" placeholder="a shower thought, in your words, unpolished"></textarea>
-        <input id="thoughtContext" placeholder="context (optional): what it is really about, the number, the name">
+        <textarea id="thoughtText" aria-label="Thought" placeholder="a shower thought, in your words, unpolished"></textarea>
+        <input id="thoughtContext" aria-label="Context" placeholder="context (optional): what it is really about, the number, the name">
         <div class="row"><button class="primary" id="addThought">Add</button><button id="addAndCompose">Add and compose</button></div>
       </div>
       <div class="list" id="thoughts"></div>
@@ -87,32 +107,32 @@
       <div class="list" id="corpus"></div>
     </section>
   </div>
-  <aside id="agent">
+  <aside id="agent" aria-label="Agent settings">
     <h3>Voice</h3>
-    <div class="row"><input id="voiceName" placeholder="name"><input id="voiceHandle" placeholder="@handle"></div>
-    <label>about</label><textarea id="voiceAbout"></textarea>
-    <label>sounds like</label><input id="voiceSounds">
-    <label>never (one per line)</label><textarea id="voiceNever"></textarea>
-    <label>examples (one per line; the corpus adds its best posts automatically)</label><textarea id="voiceExamples" class="mono"></textarea>
+    <div class="row"><input id="voiceName" aria-label="Voice name" placeholder="name"><input id="voiceHandle" aria-label="Voice handle" placeholder="@handle"></div>
+    <label for="voiceAbout">about</label><textarea id="voiceAbout"></textarea>
+    <label for="voiceSounds">sounds like</label><input id="voiceSounds">
+    <label for="voiceNever">never (one per line)</label><textarea id="voiceNever"></textarea>
+    <label for="voiceExamples">examples (one per line; the corpus adds its best posts automatically)</label><textarea id="voiceExamples" class="mono"></textarea>
     <div class="row"><button class="primary" id="saveVoice">Save voice</button><button id="deriveVoice">Derive from my posts</button></div>
 
     <h3>Settings</h3>
-    <div class="row"><div><label>model</label><input id="setModel"></div><div><label>variants</label><input id="setVariants" type="number" min="1" max="20"></div></div>
-    <div class="row"><div><label>format</label><select id="setFormat"><option>single</option><option>thread</option><option>long</option></select></div><div><label>max weighted chars</label><input id="setMax" type="number"></div><div><label>thread posts</label><input id="setPosts" type="number" min="2" max="12"></div></div>
+    <div class="row"><div><label for="setModel">model</label><input id="setModel"></div><div><label for="setVariants">variants</label><input id="setVariants" type="number" min="1" max="20"></div></div>
+    <div class="row"><div><label for="setFormat">format</label><select id="setFormat"><option>single</option><option>thread</option><option>long</option></select></div><div><label for="setMax">max weighted chars</label><input id="setMax" type="number"></div><div><label for="setPosts">thread posts</label><input id="setPosts" type="number" min="2" max="12"></div></div>
     <label>search (lets Grok read live context)</label>
     <div class="row"><label class="small"><input type="checkbox" id="setSearchX" style="width:auto"> x</label><label class="small"><input type="checkbox" id="setSearchWeb" style="width:auto"> web</label></div>
-    <label>rubric gates (one per line: dimension &gt;= n)</label><textarea id="setRubric" class="mono" style="min-height:90px"></textarea>
+    <label for="setRubric">rubric gates (one per line: dimension &gt;= n)</label><textarea id="setRubric" class="mono" style="min-height:90px"></textarea>
     <button class="primary" id="saveSettings">Save settings</button>
 
     <h3>Prompts</h3>
     <p class="small">Templates for the three system prompts. Placeholders: {{voice}} {{rules}} {{format}} {{banned}} {{limit}} in draft and humanize; {{voice}} {{dimensions}} {{gate}} in judge.</p>
-    <label>draft</label><textarea id="promptDraft" class="mono"></textarea>
-    <label>judge</label><textarea id="promptJudge" class="mono"></textarea>
-    <label>humanize</label><textarea id="promptHumanize" class="mono"></textarea>
+    <label for="promptDraft">draft</label><textarea id="promptDraft" class="mono"></textarea>
+    <label for="promptJudge">judge</label><textarea id="promptJudge" class="mono"></textarea>
+    <label for="promptHumanize">humanize</label><textarea id="promptHumanize" class="mono"></textarea>
     <div class="row"><button class="primary" id="savePrompts">Save prompts</button><button id="resetPrompts">Reset to defaults</button></div>
   </aside>
 </main>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 <script>
 const $ = (id) => document.getElementById(id);
 let state = null;
@@ -274,7 +294,15 @@ $("resetPrompts").onclick = (e) => busy(e.target, async () => { await api("POST"
 $("addThought").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/thoughts", { text: $("thoughtText").value, context: $("thoughtContext").value }); $("thoughtText").value = ""; $("thoughtContext").value = ""; await refresh(); });
 $("addAndCompose").onclick = (e) => busy(e.target, async () => { const thought = await api("POST", "/api/thoughts", { text: $("thoughtText").value, context: $("thoughtContext").value }); $("thoughtText").value = ""; $("thoughtContext").value = ""; await refresh(); await api("POST", "/api/compose", { thoughtId: thought.id }); await refresh(); toast("composed"); });
 $("publishDue").onclick = (e) => busy(e.target, async () => { const report = await api("POST", "/api/publish-due"); await refresh(); toast(report.outcomes.length ? report.outcomes.map((o) => `${o.id}: ${o.status}`).join(", ") : "nothing due"); });
-$("toggleAgent").onclick = () => $("agent").classList.toggle("open");
+$("toggleAgent").onclick = () => {
+  const open = $("agent").classList.toggle("open");
+  $("toggleAgent").setAttribute("aria-expanded", String(open));
+  if (open) $("voiceName").focus();
+  else $("toggleAgent").focus();
+};
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && $("agent").classList.contains("open")) $("toggleAgent").click();
+});
 $("showDiscarded").onchange = renderDrafts;
 $("importArchive").onclick = () => $("archiveFile").click();
 $("archiveFile").onchange = async (e) => { const file = e.target.files[0]; if (!file) return; const text = await file.text(); try { const result = await api("POST", "/api/corpus/import", { text }); await refresh(); toast(`imported ${result.stats.total} posts, ${result.stats.exemplary} exemplary`); } catch (error) { toast(error.message, 6000); } e.target.value = ""; };
