@@ -1,0 +1,63 @@
+{
+ "as_of": "2026-12-25",
+ "sha": "f5965ebcb4cfc75332430001053b379285cdcdfa",
+ "commits_note": "All 11 commits reachable from main at the SHA, by author date in the recorded -08:00 offset.",
+ "commits_by_day": {
+  "2026-11-30": 4,
+  "2026-12-05": 4,
+  "2026-12-07": 1,
+  "2026-12-17": 1,
+  "2026-12-18": 1
+ },
+ "tests": [
+  {
+   "date": "2026-11-30",
+   "tests": 45,
+   "files": 12,
+   "source": "docs/evidence/README.md"
+  },
+  {
+   "date": "2026-12-25",
+   "tests": 139,
+   "files": 28,
+   "source": "bun run test at the SHA, this sandbox"
+  }
+ ],
+ "npm_name_status": {
+  "url": "https://registry.npmjs.org/fucorytweetlang",
+  "http": 404,
+  "checked": "2026-12-25"
+ },
+ "unavailable": [
+  "GitHub stars",
+  "GitHub forks",
+  "users",
+  "posts published through the tool"
+ ],
+ "npm_packages": [
+  {
+   "name": "postiz",
+   "version": "2.0.38",
+   "published": "2026-12-22",
+   "monthly_downloads": 31272
+  },
+  {
+   "name": "@corsair-dev/typefully",
+   "version": "0.1.0",
+   "published": "2026-12-09",
+   "monthly_downloads": 911
+  },
+  {
+   "name": "@breakreach/twitter-mcp",
+   "version": "0.2.0",
+   "published": "2026-12-12",
+   "monthly_downloads": 318
+  },
+  {
+   "name": "typefully",
+   "version": "0.3.0",
+   "published": "2026-02-19",
+   "monthly_downloads": 283
+  }
+ ]
+}

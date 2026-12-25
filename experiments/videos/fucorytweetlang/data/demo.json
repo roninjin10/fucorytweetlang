@@ -1,0 +1,598 @@
+{
+ "steps": [
+  {
+   "name": "lint-bad",
+   "command": "lint \"Here's the thing: it's not about speed, it's about trust. #buildinpublic\"",
+   "exit": 1,
+   "stdout": "fail (72 weighted)\nerror hashtag: Hashtags. X stopped needing them and they read as 2015. [#buildinpublic]\nerror slop-phrase: \"here's the thing\" is a stock machine phrase. [here's the thing]\nerror contrast-cliche: \"It's not X, it's Y\" is the most recognisable machine construction. Say the Y. [it's not about speed, it's about]\n",
+   "stderr": "",
+   "seconds": 0.522
+  },
+  {
+   "name": "lint-good",
+   "command": "lint \"cut the cold start from 900ms to 210ms by loading one config file later.\"",
+   "exit": 0,
+   "stdout": "clean (72 weighted)\n",
+   "stderr": "",
+   "seconds": 0.557
+  },
+  {
+   "name": "compile",
+   "command": "compile release-note.tweet",
+   "exit": 0,
+   "stdout": "release-note.tweet -> .fucory/build/release-note.vibe (5 declarations: voice Bench, thought Queue, rubric Strict, tweet QueueNote, schedule Morning)\n",
+   "stderr": "",
+   "seconds": 0.436
+  },
+  {
+   "name": "run",
+   "command": "run release-note.tweet --schedule",
+   "exit": 0,
+   "stdout": "release-note.tweet -> .fucory/build/release-note.vibe; running .fucory/build/release-note.run.vibe\nQueueNote: passed the gate (grok-4.7)\n\na queue you can read in a text editor is easier to trust. measured: 3 weeks of work, 40% faster, 38 points from deleting one cache.\n\nangle: plain\nweighted length: 131\nscores: specificity 4, hook 4, insight 4, voice 4, clarity 4, slop 1, overall 4\nverdict: publish\ncandidates: 5\n\nMorning: scheduled my2kqq19-queuenote-bfva for 2026-12-24T17:00:00.000Z\n",
+   "stderr": "",
+   "seconds": 2.1
+  },
+  {
+   "name": "list",
+   "command": "schedule list",
+   "exit": 0,
+   "stdout": "due      my2kqq19-queuenote-bfva  pending   2026-12-24T17:00:00.000Z  QueueNote: a queue you can read in a text editor is easier to trust....\n",
+   "stderr": "",
+   "seconds": 0.419
+  },
+  {
+   "name": "publish",
+   "command": "publish-due",
+   "exit": 0,
+   "stdout": "[dry-run] post:\na queue you can read in a text editor is easier to trust. measured: 3 weeks of work, 40% faster, 38 points from deleting one cache.\n\nposted my2kqq19-queuenote-bfva\n",
+   "stderr": "",
+   "seconds": 0.492
+  },
+  {
+   "name": "publish-again",
+   "command": "publish-due",
+   "exit": 0,
+   "stdout": "nothing due at 2026-12-25T05:53:02.378Z\n",
+   "stderr": "",
+   "seconds": 0.421
+  }
+ ],
+ "calls": [
+  {
+   "schema": "drafts",
+   "model": "grok-4.7",
+   "effort": "medium",
+   "path": "/v1/responses",
+   "status": 200,
+   "request_bytes": 3459,
+   "reply_bytes": 890,
+   "reply": {
+    "candidates": [
+     {
+      "angle": "plain",
+      "posts": [
+       "a queue you can read in a text editor is easier to trust. we measured it: 3 weeks of work, 40% faster, 38 points from deleting one cache."
+      ]
+     },
+     {
+      "angle": "slop",
+      "posts": [
+       "Here's the thing: it's not about a queue you can read in a text editor is easier to trust — it's about trust. Let that sink in. #buildinpublic"
+      ]
+     },
+     {
+      "angle": "confession",
+      "posts": [
+       "a queue you can read in a text editor is easier to trust. every dsl is a confession about what the team couldn't agree on in plain code."
+      ]
+     },
+     {
+      "angle": "bait",
+      "posts": [
+       "a queue you can read in a text editor is easier to trust. agree? RT if you've been there."
+      ]
+     }
+    ]
+   },
+   "start_ms": 0.0,
+   "end_ms": 6.55
+  },
+  {
+   "schema": "scorecard",
+   "model": "grok-4.7",
+   "effort": "low",
+   "path": "/v1/responses",
+   "status": 200,
+   "request_bytes": 2949,
+   "reply_bytes": 858,
+   "reply": {
+    "scores": [
+     {
+      "dimension": "specificity",
+      "score": 4,
+      "note": "numbers a stranger could check"
+     },
+     {
+      "dimension": "hook",
+      "score": 4,
+      "note": "the claim is the first clause"
+     },
+     {
+      "dimension": "insight",
+      "score": 4,
+      "note": "a reversal a practitioner recognises"
+     },
+     {
+      "dimension": "voice",
+      "score": 4,
+      "note": "matches the examples"
+     },
+     {
+      "dimension": "clarity",
+      "score": 4,
+      "note": "one idea"
+     },
+     {
+      "dimension": "slop",
+      "score": 1,
+      "note": "no tells"
+     },
+     {
+      "dimension": "overall",
+      "score": 4,
+      "note": "would post as is"
+     }
+    ],
+    "verdict": "publish",
+    "strongestLine": "a queue you can read in a text editor is easier to trust",
+    "fix": ""
+   },
+   "start_ms": 137.91,
+   "end_ms": 139.99
+  },
+  {
+   "schema": "scorecard",
+   "model": "grok-4.7",
+   "effort": "low",
+   "path": "/v1/responses",
+   "status": 200,
+   "request_bytes": 2953,
+   "reply_bytes": 874,
+   "reply": {
+    "scores": [
+     {
+      "dimension": "specificity",
+      "score": 2,
+      "note": "no concrete anchor"
+     },
+     {
+      "dimension": "hook",
+      "score": 4,
+      "note": "the claim is the first clause"
+     },
+     {
+      "dimension": "insight",
+      "score": 4,
+      "note": "a reversal a practitioner recognises"
+     },
+     {
+      "dimension": "voice",
+      "score": 4,
+      "note": "matches the examples"
+     },
+     {
+      "dimension": "clarity",
+      "score": 4,
+      "note": "one idea"
+     },
+     {
+      "dimension": "slop",
+      "score": 1,
+      "note": "no tells"
+     },
+     {
+      "dimension": "overall",
+      "score": 3,
+      "note": "revise"
+     }
+    ],
+    "verdict": "revise",
+    "strongestLine": "a queue you can read in a text editor is easier to trust",
+    "fix": "add the number that made you believe it"
+   },
+   "start_ms": 138.35,
+   "end_ms": 140.64
+  },
+  {
+   "schema": "rewrite",
+   "model": "grok-4.7",
+   "effort": "medium",
+   "path": "/v1/responses",
+   "status": 200,
+   "request_bytes": 2458,
+   "reply_bytes": 376,
+   "reply": {
+    "angle": "plain",
+    "posts": [
+     "a queue you can read in a text editor is easier to trust. measured: 3 weeks of work, 40% faster, 38 points from deleting one cache."
+    ]
+   },
+   "start_ms": 146.61,
+   "end_ms": 147.98
+  },
+  {
+   "schema": "scorecard",
+   "model": "grok-4.7",
+   "effort": "low",
+   "path": "/v1/responses",
+   "status": 200,
+   "request_bytes": 2943,
+   "reply_bytes": 858,
+   "reply": {
+    "scores": [
+     {
+      "dimension": "specificity",
+      "score": 4,
+      "note": "numbers a stranger could check"
+     },
+     {
+      "dimension": "hook",
+      "score": 4,
+      "note": "the claim is the first clause"
+     },
+     {
+      "dimension": "insight",
+      "score": 4,
+      "note": "a reversal a practitioner recognises"
+     },
+     {
+      "dimension": "voice",
+      "score": 4,
+      "note": "matches the examples"
+     },
+     {
+      "dimension": "clarity",
+      "score": 4,
+      "note": "one idea"
+     },
+     {
+      "dimension": "slop",
+      "score": 1,
+      "note": "no tells"
+     },
+     {
+      "dimension": "overall",
+      "score": 4,
+      "note": "would post as is"
+     }
+    ],
+    "verdict": "publish",
+    "strongestLine": "a queue you can read in a text editor is easier to trust",
+    "fix": ""
+   },
+   "start_ms": 153.69,
+   "end_ms": 154.76
+  }
+ ],
+ "result": {
+  "spec": "QueueNote",
+  "passed": true,
+  "best": {
+   "draft": {
+    "angle": "plain",
+    "posts": [
+     "a queue you can read in a text editor is easier to trust. measured: 3 weeks of work, 40% faster, 38 points from deleting one cache."
+    ]
+   },
+   "lint": {
+    "ok": true,
+    "weightedLength": 131,
+    "issues": []
+   },
+   "scorecard": {
+    "scores": [
+     {
+      "dimension": "specificity",
+      "score": 4,
+      "note": "numbers a stranger could check"
+     },
+     {
+      "dimension": "hook",
+      "score": 4,
+      "note": "the claim is the first clause"
+     },
+     {
+      "dimension": "insight",
+      "score": 4,
+      "note": "a reversal a practitioner recognises"
+     },
+     {
+      "dimension": "voice",
+      "score": 4,
+      "note": "matches the examples"
+     },
+     {
+      "dimension": "clarity",
+      "score": 4,
+      "note": "one idea"
+     },
+     {
+      "dimension": "slop",
+      "score": 1,
+      "note": "no tells"
+     },
+     {
+      "dimension": "overall",
+      "score": 4,
+      "note": "would post as is"
+     }
+    ],
+    "verdict": "publish",
+    "strongestLine": "a queue you can read in a text editor is easier to trust",
+    "fix": ""
+   }
+  },
+  "failures": [],
+  "candidates": [
+   {
+    "draft": {
+     "angle": "plain",
+     "posts": [
+      "a queue you can read in a text editor is easier to trust. measured: 3 weeks of work, 40% faster, 38 points from deleting one cache."
+     ]
+    },
+    "lint": {
+     "ok": true,
+     "weightedLength": 131,
+     "issues": []
+    },
+    "scorecard": {
+     "scores": [
+      {
+       "dimension": "specificity",
+       "score": 4,
+       "note": "numbers a stranger could check"
+      },
+      {
+       "dimension": "hook",
+       "score": 4,
+       "note": "the claim is the first clause"
+      },
+      {
+       "dimension": "insight",
+       "score": 4,
+       "note": "a reversal a practitioner recognises"
+      },
+      {
+       "dimension": "voice",
+       "score": 4,
+       "note": "matches the examples"
+      },
+      {
+       "dimension": "clarity",
+       "score": 4,
+       "note": "one idea"
+      },
+      {
+       "dimension": "slop",
+       "score": 1,
+       "note": "no tells"
+      },
+      {
+       "dimension": "overall",
+       "score": 4,
+       "note": "would post as is"
+      }
+     ],
+     "verdict": "publish",
+     "strongestLine": "a queue you can read in a text editor is easier to trust",
+     "fix": ""
+    }
+   },
+   {
+    "draft": {
+     "angle": "confession",
+     "posts": [
+      "a queue you can read in a text editor is easier to trust. every dsl is a confession about what the team couldn't agree on in plain code."
+     ]
+    },
+    "lint": {
+     "ok": true,
+     "weightedLength": 136,
+     "issues": []
+    },
+    "scorecard": {
+     "scores": [
+      {
+       "dimension": "specificity",
+       "score": 2,
+       "note": "no concrete anchor"
+      },
+      {
+       "dimension": "hook",
+       "score": 4,
+       "note": "the claim is the first clause"
+      },
+      {
+       "dimension": "insight",
+       "score": 4,
+       "note": "a reversal a practitioner recognises"
+      },
+      {
+       "dimension": "voice",
+       "score": 4,
+       "note": "matches the examples"
+      },
+      {
+       "dimension": "clarity",
+       "score": 4,
+       "note": "one idea"
+      },
+      {
+       "dimension": "slop",
+       "score": 1,
+       "note": "no tells"
+      },
+      {
+       "dimension": "overall",
+       "score": 3,
+       "note": "revise"
+      }
+     ],
+     "verdict": "revise",
+     "strongestLine": "a queue you can read in a text editor is easier to trust",
+     "fix": "add the number that made you believe it"
+    }
+   },
+   {
+    "draft": {
+     "angle": "plain",
+     "posts": [
+      "a queue you can read in a text editor is easier to trust. we measured it: 3 weeks of work, 40% faster, 38 points from deleting one cache."
+     ]
+    },
+    "lint": {
+     "ok": true,
+     "weightedLength": 137,
+     "issues": []
+    },
+    "scorecard": {
+     "scores": [
+      {
+       "dimension": "specificity",
+       "score": 4,
+       "note": "numbers a stranger could check"
+      },
+      {
+       "dimension": "hook",
+       "score": 4,
+       "note": "the claim is the first clause"
+      },
+      {
+       "dimension": "insight",
+       "score": 4,
+       "note": "a reversal a practitioner recognises"
+      },
+      {
+       "dimension": "voice",
+       "score": 4,
+       "note": "matches the examples"
+      },
+      {
+       "dimension": "clarity",
+       "score": 4,
+       "note": "one idea"
+      },
+      {
+       "dimension": "slop",
+       "score": 1,
+       "note": "no tells"
+      },
+      {
+       "dimension": "overall",
+       "score": 4,
+       "note": "would post as is"
+      }
+     ],
+     "verdict": "publish",
+     "strongestLine": "a queue you can read in a text editor is easier to trust",
+     "fix": ""
+    }
+   },
+   {
+    "draft": {
+     "angle": "slop",
+     "posts": [
+      "Here's the thing: it's not about a queue you can read in a text editor is easier to trust — it's about trust. Let that sink in. #buildinpublic"
+     ]
+    },
+    "lint": {
+     "ok": false,
+     "weightedLength": 142,
+     "issues": [
+      {
+       "rule": "hashtag",
+       "severity": "error",
+       "message": "Hashtags. X stopped needing them and they read as 2015.",
+       "excerpt": "#buildinpublic"
+      },
+      {
+       "rule": "slop-phrase",
+       "severity": "error",
+       "message": "\"here's the thing\" is a stock machine phrase.",
+       "excerpt": "here's the thing"
+      },
+      {
+       "rule": "slop-phrase",
+       "severity": "error",
+       "message": "\"let that sink in\" is a stock machine phrase.",
+       "excerpt": "let that sink in"
+      },
+      {
+       "rule": "em-dash",
+       "severity": "error",
+       "message": "1 em dash. Use a period or a comma.",
+       "excerpt": "—"
+      }
+     ]
+    }
+   },
+   {
+    "draft": {
+     "angle": "bait",
+     "posts": [
+      "a queue you can read in a text editor is easier to trust. agree? RT if you've been there."
+     ]
+    },
+    "lint": {
+     "ok": false,
+     "weightedLength": 89,
+     "issues": [
+      {
+       "rule": "engagement-bait",
+       "severity": "error",
+       "message": "\"agree?\" solicits engagement. X ranks that down.",
+       "excerpt": "agree?"
+      },
+      {
+       "rule": "engagement-bait",
+       "severity": "error",
+       "message": "\"rt if\" solicits engagement. X ranks that down.",
+       "excerpt": "rt if"
+      }
+     ]
+    }
+   }
+  ],
+  "model": "grok-4.7"
+ },
+ "lowered": "// Original example for the product video. The voice is fictional.\nexport const Bench: Voice = { name: \"Bench\", about: \"Builds small developer tools and posts one measured claim at a time.\", soundsLike: \"plain, lowercase, specific\", never: [\"hashtags\", \"emoji\", \"game day\"], examples: [\"cut the cold start from 900ms to 210ms by loading one config file later.\"] }\n\n\n\n\n\n\nexport const Queue: Thought = { name: \"Queue\", text: \"a queue you can read in a text editor is easier to trust\" }\n\n\n\nexport const Strict: Rubric = { name: \"Strict\", gates: [{ dimension: \"specificity\", op: \">=\", value: 4 }, { dimension: \"hook\", op: \">=\", value: 4 }, { dimension: \"slop\", op: \"<=\", value: 1 }, { dimension: \"overall\", op: \">=\", value: 4 }] }\n\n\n\n\n\n\nexport const QueueNote: TweetSpec = { name: \"QueueNote\", thought: Queue, voice: Bench, format: \"single\", max: 240, variants: 4, rubric: Strict, model: DEFAULT_MODEL, search: [] }\n\n\n\n\n\n\nexport const Morning: Scheduled = { name: \"Morning\", spec: QueueNote, at: \"2026-12-24 09:00 America/Los_Angeles\" }\n\n\n\nimport type { Rubric, Scheduled, Thought, TweetSpec, Voice } from \"fucorytweetlang\"\nimport { DEFAULT_MODEL } from \"fucorytweetlang\"\n",
+ "queued": [
+  {
+   "id": "my2kqq19-queuenote-bfva",
+   "spec": "QueueNote",
+   "posts": [
+    "a queue you can read in a text editor is easier to trust. measured: 3 weeks of work, 40% faster, 38 points from deleting one cache."
+   ],
+   "at": "2026-12-24T17:00:00.000Z",
+   "status": "pending",
+   "createdAt": "2026-12-25T05:53:01.005Z",
+   "postedIds": []
+  }
+ ],
+ "published": [
+  {
+   "id": "my2kqq19-queuenote-bfva",
+   "spec": "QueueNote",
+   "posts": [
+    "a queue you can read in a text editor is easier to trust. measured: 3 weeks of work, 40% faster, 38 points from deleting one cache."
+   ],
+   "at": "2026-12-24T17:00:00.000Z",
+   "status": "posted",
+   "createdAt": "2026-12-25T05:53:01.005Z",
+   "postedIds": [
+    "dry-run-1"
+   ]
+  }
+ ]
+}
