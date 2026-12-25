@@ -8,68 +8,96 @@
   :root {
     --bg: #0b0f14; --panel: #121820; --panel-2: #182029; --line: #243040; --text: #e6edf3; --muted: #8b98a8;
     --accent: #5aa9ff; --ok: #3ccf91; --warn: #f0b84a; --bad: #ff6b6b; --chip: #1f2a38;
+    --field-line: #5f6f84; --accent-hover: #8cc4ff; --on-accent: #04121f;
+    --text-sm: 12px; --text-md: 13px; --control: 30px;
     font-family: ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif;
   }
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
-  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header { display: flex; align-items: center; gap: 8px 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
   header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: 0.2px; }
-  header .status { color: var(--muted); font-size: 12px; }
+  header .status { color: var(--muted); font-size: var(--text-sm); min-width: 0; overflow-wrap: anywhere; }
+  header .status.error { color: var(--bad); }
   header .spacer { flex: 1; }
-  button { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
+  button { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; min-height: var(--control); font: inherit; font-size: var(--text-sm); font-weight: 400; cursor: pointer; }
   button:hover:not(:disabled), button[aria-expanded="true"] { border-color: var(--accent); background: var(--chip); }
-  button.primary:hover:not(:disabled) { background: #8cc4ff; }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); }
   button.danger:hover:not(:disabled) { border-color: var(--bad); }
+  button:active:not(:disabled) { background: var(--line); }
+  button.primary:active:not(:disabled) { background: var(--accent); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (prefers-reduced-motion: no-preference) {
-    button { transition: background-color 140ms, border-color 140ms; }
+    button, .thought { transition: background-color 140ms, border-color 140ms; }
     .toast.show { animation: show-toast 160ms ease-out; }
     @keyframes show-toast { from { opacity: 0; translate: 0 6px; } }
   }
-  button.primary { background: var(--accent); color: #04121f; border-color: var(--accent); font-weight: 600; }
-  button.danger { border-color: var(--bad); color: var(--bad); }
+  button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+  button.danger { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); color: var(--bad); }
   button:disabled { opacity: 0.5; cursor: wait; }
   main { flex: 1; display: flex; overflow: hidden; }
   .columns { flex: 1; min-width: 0; scroll-snap-type: x proximity; scroll-padding: 10px; display: flex; gap: 10px; padding: 10px; overflow-x: auto; }
   .column { min-width: min(340px, 100%); scroll-snap-align: start; max-width: 420px; flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
-  .column h2 { flex-wrap: wrap; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
-  .column h2 .count { background: var(--chip); border-radius: 10px; padding: 1px 7px; font-size: 11px; }
-  .column h2 .right { margin-left: auto; display: flex; gap: 6px; }
+  .column h2 { flex-shrink: 0; flex-wrap: wrap; min-height: calc(var(--control) + 17px); font-size: var(--text-sm); text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
+  .column h2 .count { background: var(--chip); border-radius: 10px; padding: 1px 7px; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .column h2 .right { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+  .list:focus-visible { outline-offset: -2px; }
   .list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-  .card { overflow-wrap: anywhere; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 13px; line-height: 1.45; }
-  .card .meta { color: var(--muted); font-size: 11px; margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .card { overflow-wrap: anywhere; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: var(--text-md); line-height: 1.45; }
+  .card .meta { color: var(--muted); font-size: var(--text-sm); margin-top: 6px; display: flex; gap: 2px 10px; flex-wrap: wrap; }
   .card .text { white-space: pre-wrap; word-break: break-word; }
-  .card .actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .card .actions { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+  .card .actions .at { flex: 1 1 100%; }
+  .card .editor { margin-top: 10px; }
   .chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
-  .chip { background: var(--chip); border-radius: 4px; padding: 2px 6px; font-size: 11px; color: var(--muted); }
+  .chip { background: var(--chip); border-radius: 4px; padding: 2px 6px; font-size: var(--text-sm); color: var(--muted); }
   .chip.good { color: var(--ok); } .chip.mid { color: var(--warn); } .chip.low { color: var(--bad); }
-  .issue { font-size: 11px; margin-top: 4px; } .issue.error { color: var(--bad); } .issue.warning { color: var(--warn); }
+  .issue { font-size: var(--text-sm); margin-top: 6px; } .issue.error { color: var(--bad); } .issue.warning { color: var(--warn); }
   .pass { color: var(--ok); } .fail { color: var(--bad); }
-  textarea, input, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px; font-size: 13px; font-family: inherit; }
+  textarea, input, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--field-line); border-radius: 6px; padding: 7px 8px; font-size: var(--text-md); font-family: inherit; }
+  ::placeholder { color: var(--muted); opacity: 1; }
+  input:placeholder-shown { text-overflow: ellipsis; }
+  select { padding-block: 6px; }
   textarea { resize: vertical; min-height: 60px; }
-  textarea.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; min-height: 180px; }
+  textarea:not(.mono) { field-sizing: content; max-height: 60dvh; }
+  textarea.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-sm); min-height: 180px; }
   .column > .compose { padding: 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
-  label { font-size: 11px; color: var(--muted); display: block; margin: 8px 0 3px; }
+  .column > .compose, .column > .stats { flex-shrink: 0; }
+  .column > .stats { padding: 10px 12px; border-bottom: 1px solid var(--line); line-height: 1.45; overflow-wrap: anywhere; }
+  label { font-size: var(--text-sm); color: var(--muted); display: block; margin: 8px 0 4px; }
+  label.check { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; margin: 0; cursor: pointer; }
+  .check input { width: auto; margin: 0; accent-color: var(--accent); }
   aside { width: 380px; border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 12px; display: none; }
   aside.open { display: block; }
-  aside h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 14px 0 6px; }
-  .row { display: flex; gap: 6px; } .row > * { flex: 1; min-width: 0; }
-  .small { font-size: 11px; color: var(--muted); }
-  .toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--line); padding: 8px 14px; border-radius: 8px; font-size: 12px; display: none; max-width: 70vw; }
+  aside h3 { font-size: var(--text-sm); text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 0 0 8px; }
+  aside h3:not(:first-child) { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+  aside textarea + .row, aside textarea + button { margin-top: 8px; }
+  .row { display: flex; align-items: flex-end; gap: 6px; } .row > * { flex: 1; min-width: 0; }
+  .small { font-size: var(--text-sm); color: var(--muted); }
+  .toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--line); padding: 8px 14px; border-radius: 8px; font-size: var(--text-sm); line-height: 1.45; display: none; width: max-content; max-width: min(560px, calc(100vw - 28px)); }
   .toast.show { display: block; overflow-wrap: anywhere; pointer-events: none; }
-  .thought.selected { border-color: var(--accent); }
-  .empty { color: var(--muted); font-size: 12px; padding: 12px; text-align: center; }
+  .toast.error { border-color: var(--bad); }
+  .thought { cursor: pointer; }
+  .thought .text { border-radius: 4px; }
+  .thought:hover { border-color: var(--field-line); }
+  .thought.selected { border-color: var(--accent); background: var(--chip); }
+  .empty { color: var(--muted); font-size: var(--text-sm); line-height: 1.45; padding: 12px; text-align: center; }
   @media (max-width: 740px) {
+    :root { --control: 36px; }
     header { flex-wrap: wrap; padding: 10px; gap: 8px; }
-    header .status { order: 1; width: 100%; overflow-wrap: anywhere; }
+    header h1 { flex: 1; min-width: 0; }
+    header .spacer { display: none; }
+    header .status { order: 1; width: 100%; }
     main:has(aside.open) .columns { display: none; }
     aside { width: 100%; border-left: 0; }
-    button { min-height: 36px; }
     input, textarea, select { font-size: 16px; }
     .column { overflow-y: auto; }
     .column .list { flex: none; overflow: visible; }
     .column h2 { position: sticky; top: 0; background: var(--panel); }
+  }
+  @media (pointer: coarse) {
+    :root { --control: 44px; }
+    label.check { min-height: 44px; }
   }
 </style>
 </head>
@@ -93,7 +121,7 @@
       <div class="list" id="thoughts"></div>
     </section>
     <section class="column">
-      <h2>Drafts <span class="count" id="draftsCount">0</span><span class="right"><label class="small" style="margin:0"><input type="checkbox" id="showDiscarded" style="width:auto"> discarded</label></span></h2>
+      <h2>Drafts <span class="count" id="draftsCount">0</span><span class="right"><label class="check"><input type="checkbox" id="showDiscarded"> discarded</label></span></h2>
       <div class="list" id="drafts"></div>
     </section>
     <section class="column">
@@ -103,7 +131,7 @@
     <section class="column">
       <h2>Your posts <span class="count" id="corpusCount">0</span><span class="right"><button id="importArchive">Import archive</button><button id="pullApi">Pull API</button></span></h2>
       <input type="file" id="archiveFile" accept=".js,.json" style="display:none">
-      <div class="compose small" id="corpusStats"></div>
+      <div class="stats small" id="corpusStats"></div>
       <div class="list" id="corpus"></div>
     </section>
   </div>
@@ -120,7 +148,7 @@
     <div class="row"><div><label for="setModel">model</label><input id="setModel"></div><div><label for="setVariants">variants</label><input id="setVariants" type="number" min="1" max="20"></div></div>
     <div class="row"><div><label for="setFormat">format</label><select id="setFormat"><option>single</option><option>thread</option><option>long</option></select></div><div><label for="setMax">max weighted chars</label><input id="setMax" type="number"></div><div><label for="setPosts">thread posts</label><input id="setPosts" type="number" min="2" max="12"></div></div>
     <label>search (lets Grok read live context)</label>
-    <div class="row"><label class="small"><input type="checkbox" id="setSearchX" style="width:auto"> x</label><label class="small"><input type="checkbox" id="setSearchWeb" style="width:auto"> web</label></div>
+    <div class="row"><label class="check"><input type="checkbox" id="setSearchX"> x</label><label class="check"><input type="checkbox" id="setSearchWeb"> web</label></div>
     <label for="setRubric">rubric gates (one per line: dimension &gt;= n)</label><textarea id="setRubric" class="mono" style="min-height:90px"></textarea>
     <button class="primary" id="saveSettings">Save settings</button>
 
@@ -138,7 +166,7 @@ const $ = (id) => document.getElementById(id);
 let state = null;
 let selectedThought = null;
 
-const toast = (message, ms = 3500) => { const t = $("toast"); t.textContent = message; t.classList.add("show"); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove("show"), ms); };
+const toast = (message, ms = 3500, isError = false) => { const t = $("toast"); t.textContent = message; t.classList.toggle("error", isError); t.classList.add("show"); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove("show"), ms); };
 const api = async (method, path, body) => {
   const response = await fetch(path, {
     method,
@@ -149,7 +177,29 @@ const api = async (method, path, body) => {
   if (!response.ok) throw new Error(json.error || response.statusText);
   return json;
 };
-const busy = async (button, work) => { const label = button.textContent; button.disabled = true; button.textContent = label + "…"; try { return await work(); } catch (error) { toast(error.message, 6000); } finally { button.disabled = false; button.textContent = label; } };
+const fail = (error, ms = 6000) => toast(error.message, ms, true);
+// A refresh rebuilds the cards, so find the control that replaced `element`, or the list it was in.
+const successor = (element) => {
+  const card = element.closest("[data-key]");
+  if (!card) return () => element;
+  const list = card.parentElement, key = card.dataset.key, selector = [...element.classList].map((c) => `.${c}`).join("");
+  return () => {
+    const next = [...list.children].find((c) => c.dataset.key === key);
+    const control = next && [next.querySelector(selector), ...next.querySelectorAll("button")].find((c) => c?.offsetParent);
+    if (control) return control;
+    list.tabIndex = -1;
+    list.addEventListener("blur", () => list.removeAttribute("tabindex"), { once: true });
+    return list;
+  };
+};
+const busy = async (button, work) => {
+  const label = button.textContent, find = successor(button), hadFocus = document.activeElement === button;
+  button.disabled = true; button.setAttribute("aria-busy", "true"); button.textContent = label + "…";
+  try { return await work(); } catch (error) { fail(error); } finally {
+    button.disabled = false; button.removeAttribute("aria-busy"); button.textContent = label;
+    if (hadFocus && (document.activeElement === document.body || document.activeElement === button)) find().focus({ preventScroll: true });
+  }
+};
 const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[c]);
 const when = (iso) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const scoreClass = (dimension, score) => dimension === "slop" ? (score <= 1 ? "good" : score <= 2 ? "mid" : "low") : (score >= 4 ? "good" : score >= 3 ? "mid" : "low");
@@ -161,6 +211,7 @@ async function refresh() {
 
 function render() {
   const ws = state.workspace;
+  $("status").classList.remove("error");
   $("status").textContent = `${ws.voice.name}${ws.voice.handle ? " " + ws.voice.handle : ""} · ${ws.settings.model} · ${ws.settings.format} · ${state.corpus.stats.total} posts in corpus`;
   renderThoughts(); renderDrafts(); renderSchedule(); renderCorpus(); renderAgent();
 }
@@ -174,15 +225,25 @@ function renderThoughts() {
     const drafts = ws.drafts.filter((d) => d.thoughtId === thought.id);
     const card = document.createElement("div");
     card.className = "card thought" + (selectedThought === thought.id ? " selected" : "");
-    card.innerHTML = `<div class="text">${esc(thought.text)}</div>${thought.context ? `<div class="meta">${esc(thought.context)}</div>` : ""}
+    card.dataset.key = thought.id;
+    card.innerHTML = `<div class="text" role="button" tabindex="0" aria-pressed="${selectedThought === thought.id}">${esc(thought.text)}</div>${thought.context ? `<div class="meta">${esc(thought.context)}</div>` : ""}
       <div class="meta">${esc(when(thought.createdAt))} · ${drafts.length} draft${drafts.length === 1 ? "" : "s"}</div>
       <div class="actions"><button class="primary compose">Compose</button><button class="composeThread">Thread</button><button class="danger remove">Remove</button></div>`;
     card.querySelector(".compose").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/compose", { thoughtId: thought.id }); await refresh(); toast("composed"); });
     card.querySelector(".composeThread").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/compose", { thoughtId: thought.id, format: "thread" }); await refresh(); });
     card.querySelector(".remove").onclick = (e) => busy(e.target, async () => { await api("DELETE", `/api/thoughts/${encodeURIComponent(thought.id)}`); if (selectedThought === thought.id) selectedThought = null; await refresh(); });
-    card.onclick = (e) => { if (e.target.tagName !== "BUTTON") { selectedThought = selectedThought === thought.id ? null : thought.id; render(); } };
+    card.onclick = (e) => { if (e.target.tagName !== "BUTTON") selectThought(thought.id, e.target); };
+    card.querySelector(".text").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (!e.repeat) selectThought(thought.id, e.target); } };
     list.appendChild(card);
   }
+}
+
+// Only the two lists that depend on the selection redraw, so unsaved agent edits survive it.
+function selectThought(id, element) {
+  const find = successor(element), hadFocus = document.activeElement === element;
+  selectedThought = selectedThought === id ? null : id;
+  renderThoughts(); renderDrafts();
+  if (hadFocus) find().focus({ preventScroll: true });
 }
 
 function renderDrafts() {
@@ -195,7 +256,7 @@ function renderDrafts() {
   for (const draft of drafts) {
     const best = draft.result.best;
     const thought = ws.thoughts.find((t) => t.id === draft.thoughtId);
-    const card = document.createElement("div"); card.className = "card";
+    const card = document.createElement("div"); card.className = "card"; card.dataset.key = draft.id;
     if (!best) { card.innerHTML = `<div class="meta">no candidate</div>`; list.appendChild(card); continue; }
     const scores = best.scorecard ? best.scorecard.scores.map((s) => `<span class="chip ${scoreClass(s.dimension, s.score)}" title="${esc(s.note)}">${esc(s.dimension)} ${esc(s.score)}</span>`).join("") : '<span class="chip">not judged</span>';
     const issues = best.lint.issues.map((i) => `<div class="issue ${i.severity === "error" ? "error" : "warning"}">${esc(i.rule)}: ${esc(i.message)}${i.excerpt ? ` [${esc(i.excerpt)}]` : ""}</div>`).join("");
@@ -208,14 +269,16 @@ function renderDrafts() {
       <div class="meta">angle: ${esc(best.draft.angle)}${thought ? ` · from: ${esc(thought.text.slice(0, 60))}` : ""}</div>
       ${issues}${failures}
       <div class="actions">
-        <button class="regen">Regenerate</button><button class="edit">Edit</button>
-        <input class="at" placeholder="2026-12-02 09:00 America/Los_Angeles" style="flex:1;min-width:180px">
+        <button class="regen">Regenerate</button><button class="edit" aria-expanded="false">Edit</button>
+        <input class="at" aria-label="Schedule for" placeholder="2026-12-02 09:00 America/Los_Angeles">
         <button class="primary schedule">Schedule</button><button class="postNow">Post now</button><button class="danger discard">Discard</button>
       </div>
-      <div class="editor" style="display:none"><textarea class="editText"></textarea><div class="actions"><button class="primary saveEdit">Save and re-lint</button><button class="cancelEdit">Cancel</button></div></div>`;
+      <div class="editor" hidden><textarea class="editText" aria-label="Draft text"></textarea><div class="actions"><button class="primary saveEdit">Save and re-lint</button><button class="cancelEdit">Cancel</button></div></div>`;
     card.querySelector(".regen").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/compose", { thoughtId: draft.thoughtId, format: draft.format ?? (draft.result.best.draft.posts.length > 1 ? "thread" : undefined) }); await refresh(); });
-    card.querySelector(".edit").onclick = () => { const ed = card.querySelector(".editor"); ed.style.display = "block"; ed.querySelector(".editText").value = best.draft.posts.join("\n\n---\n\n"); };
-    card.querySelector(".cancelEdit").onclick = () => { card.querySelector(".editor").style.display = "none"; };
+    const editor = card.querySelector(".editor"), edit = card.querySelector(".edit");
+    const showEditor = (open) => { editor.hidden = !open; edit.setAttribute("aria-expanded", String(open)); };
+    edit.onclick = () => { showEditor(true); const text = editor.querySelector(".editText"); text.value = best.draft.posts.join("\n\n---\n\n"); text.focus(); };
+    card.querySelector(".cancelEdit").onclick = () => { showEditor(false); edit.focus(); };
     card.querySelector(".saveEdit").onclick = (e) => busy(e.target, async () => { const posts = card.querySelector(".editText").value.split(/\n\s*---\s*\n/).map((p) => p.trim()).filter(Boolean); if (posts.length === 0) throw new Error("enter at least one post"); await api("PUT", `/api/drafts/${encodeURIComponent(draft.id)}/text`, { posts }); await refresh(); });
     card.querySelector(".schedule").onclick = (e) => busy(e.target, async () => { const at = card.querySelector(".at").value.trim(); if (!at) throw new Error("when? e.g. 2026-12-02 09:00 America/Los_Angeles"); await api("POST", `/api/drafts/${encodeURIComponent(draft.id)}/schedule`, { at }); await refresh(); toast("scheduled"); });
     card.querySelector(".postNow").onclick = (e) => busy(e.target, async () => { if (!confirm("Post this now? (dry run unless the deck was started with --live)")) return; const posted = await api("POST", `/api/drafts/${encodeURIComponent(draft.id)}/post`); await refresh(); toast(posted.urls && posted.urls.length ? posted.urls.join(" ") : "posted (dry run)"); });
@@ -231,7 +294,7 @@ function renderSchedule() {
   if (posts.length === 0) list.innerHTML = '<div class="empty">nothing scheduled</div>';
   for (const post of posts) {
     const isDue = post.status === "pending" && post.at <= state.now;
-    const card = document.createElement("div"); card.className = "card";
+    const card = document.createElement("div"); card.className = "card"; card.dataset.key = post.id;
     card.innerHTML = `<div class="text">${post.posts.map((p, i) => (post.posts.length > 1 ? `[${i + 1}] ` : "") + esc(p)).join("\n\n")}</div>
       <div class="meta"><span class="${post.status === "posted" ? "pass" : post.status === "failed" ? "fail" : ""}">${esc(isDue ? "due" : post.status)}</span><span>${esc(when(post.at))}</span><span>${esc(post.spec)}</span>${post.postedIds.length ? `<span>ids ${esc(post.postedIds.join(", "))}</span>` : ""}</div>
       ${post.error ? `<div class="issue error">${esc(post.error)}</div>` : ""}
@@ -250,13 +313,13 @@ async function renderCorpus() {
   $("corpusStats").innerHTML = s.total === 0
     ? "No posts yet. Import <b>data/tweets.js</b> from your X archive (Settings → Download an archive of your data), or pull from the API with X_ACCESS_TOKEN set."
     : `${esc(s.originals)} originals · ${esc(s.replies)} replies · ${esc(s.reposts)} reposts · ${esc(s.exemplary)} exemplary · median ${esc(s.medianLikes)} likes · top ${esc(s.topLikes)} · ${esc(state.corpus.source)}${state.corpus.handle ? " · @" + esc(state.corpus.handle) : ""}`;
-  const list = $("corpus"); list.innerHTML = "";
-  if (s.total === 0) return;
+  const list = $("corpus");
+  if (s.total === 0) { list.innerHTML = ""; return; }
   const corpus = await api("GET", "/api/corpus");
   if (seq !== corpusSeq) return;
   list.innerHTML = "";
   for (const post of corpus.posts.slice(0, 100)) {
-    const card = document.createElement("div"); card.className = "card";
+    const card = document.createElement("div"); card.className = "card"; card.dataset.key = post.id;
     card.innerHTML = `<div class="text">${esc(post.text)}</div><div class="meta"><span>${esc(post.likes)} likes</span><span>${esc(post.reposts)} reposts</span><span>${esc(when(post.createdAt))}</span>${post.isReply ? "<span>reply</span>" : ""}${post.isRepost ? "<span>repost</span>" : ""}</div>
       <div class="actions"><button class="asThought">Use as thought</button></div>`;
     card.querySelector(".asThought").onclick = (e) => busy(e.target, async () => { await api("POST", "/api/thoughts", { text: post.text, context: `a past post with ${post.likes} likes; find the next idea in it` }); await refresh(); });
@@ -305,10 +368,10 @@ document.addEventListener("keydown", (event) => {
 });
 $("showDiscarded").onchange = renderDrafts;
 $("importArchive").onclick = () => $("archiveFile").click();
-$("archiveFile").onchange = async (e) => { const file = e.target.files[0]; if (!file) return; const text = await file.text(); try { const result = await api("POST", "/api/corpus/import", { text }); await refresh(); toast(`imported ${result.stats.total} posts, ${result.stats.exemplary} exemplary`); } catch (error) { toast(error.message, 6000); } e.target.value = ""; };
+$("archiveFile").onchange = async (e) => { const file = e.target.files[0]; if (!file) return; const text = await file.text(); try { const result = await api("POST", "/api/corpus/import", { text }); await refresh(); toast(`imported ${result.stats.total} posts, ${result.stats.exemplary} exemplary`); } catch (error) { fail(error); } e.target.value = ""; };
 $("pullApi").onclick = (e) => busy(e.target, async () => { const result = await api("POST", "/api/corpus/pull"); await refresh(); toast(`pulled ${result.stats.total} posts for @${result.handle}`); });
 
-refresh().catch((error) => toast(error.message, 8000));
+refresh().catch((error) => { $("status").textContent = error.message; $("status").classList.add("error"); fail(error, 8000); });
 </script>
 </body>
 </html>
