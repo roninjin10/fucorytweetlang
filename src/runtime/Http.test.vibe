@@ -1,0 +1,158 @@
+import { assert, it } from "@effect/vitest"
+import { Grok, GrokError, GrokLive } from "./Grok.vibe"
+import { pullOwnPosts } from "./Pull.vibe"
+import { Poster, PostError, XLive } from "./X.vibe"
+
+interface Reply {
+  readonly status: number
+  readonly body: string
+  readonly headers?: Record<string, string>
+}
+
+// Answers each request with the next reply, repeating the last one.
+function fakeHttp(replies: ReadonlyArray<Reply>) {
+  const calls: Array<string> = []
+  const layer = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      sync(() => {
+        const reply = replies[Math.min(calls.length, replies.length - 1)]
+        calls.push(`${request.method} ${request.url}`)
+        return HttpClientResponse.fromWeb(
+          request,
+          HttpServerResponse.toWeb(
+            HttpServerResponse.text(reply?.body ?? "{}", {
+              status: reply?.status ?? 500,
+              contentType: "application/json",
+              headers: reply?.headers ?? {},
+            }),
+          ),
+        )
+      })
+    ),
+  )
+  return { calls, layer }
+}
+
+const config = ConfigProvider.layer(ConfigProvider.fromUnknown({ X_ACCESS_TOKEN: "x-token", XAI_API_KEY: "xai-key" }))
+
+function postOne(http: Layer.Layer<HttpClient.HttpClient>) {
+  return Effect.provide(
+    effect {
+      return try (try Poster).post(["hello"])
+    },
+    Layer.mergeAll(Layer.provide(XLive, http), config),
+  )
+}
+
+function completeOne(http: Layer.Layer<HttpClient.HttpClient>) {
+  return Effect.provide(
+    effect {
+      return try (try Grok).complete({
+        model: "grok-4.7",
+        system: "be brief",
+        user: "draft one",
+        schemaName: "drafts",
+        schema: { type: "object" },
+        search: [],
+      })
+    },
+    Layer.mergeAll(Layer.provide(GrokLive, http), config),
+  )
+}
+
+function pullOne(http: Layer.Layer<HttpClient.HttpClient>) {
+  return Effect.provide(pullOwnPosts(5), Layer.mergeAll(http, config))
+}
+
+function failureOf<A, E>(outcome: Exit.Exit<A, E> | undefined): unknown {
+  return outcome !== undefined && Exit.isFailure(outcome) ? Cause.squash(outcome.cause) : undefined
+}
+
+it.effect("creates a post at most once when the server fails after accepting the request", effect () => {
+  for (const status of [500, 502, 503, 504]) {
+    const http = fakeHttp([{ status, body: `{"detail":"upstream failed"}` }])
+    const fiber = fork exit(postOne(http.layer))
+    try TestClock.adjust("1 minute")
+    const failure = failureOf(join fiber)
+    try Effect.try(() => {
+      assert.deepStrictEqual(http.calls, ["POST https://api.x.com/2/tweets"], `HTTP ${status}`)
+      assert.ok(failure instanceof PostError)
+      if (failure instanceof PostError) {
+        assert.strictEqual(failure.status, status)
+        assert.strictEqual(failure.reason, "upstream failed")
+      }
+    })
+  }
+})
+
+it.effect("retries a rate-limited post at most twice", effect () => {
+  const http = fakeHttp([{ status: 429, body: `{"detail":"slow down"}` }])
+  const fiber = fork exit(postOne(http.layer))
+  try TestClock.adjust("1 minute")
+  const failure = failureOf(join fiber)
+  try Effect.try(() => {
+    assert.strictEqual(http.calls.length, 3)
+    assert.ok(failure instanceof PostError && failure.status === 429)
+  })
+})
+
+it.effect("retries reads and completions on 502, 503 and 504 but not on 500", effect () => {
+  for (const [status, expected] of [[500, 1], [502, 3], [503, 3], [504, 3]] as const) {
+    const grok = fakeHttp([{ status, body: `{"error":"down"}` }])
+    const pull = fakeHttp([{ status, body: `{"detail":"down"}` }])
+    const grokFiber = fork exit(completeOne(grok.layer))
+    const pullFiber = fork exit(pullOne(pull.layer))
+    try TestClock.adjust("1 minute")
+    const grokFailure = failureOf(join grokFiber)
+    const pullFailure = failureOf(join pullFiber)
+    try Effect.try(() => {
+      assert.strictEqual(grok.calls.length, expected, `Grok HTTP ${status}`)
+      assert.strictEqual(pull.calls.length, expected, `Pull HTTP ${status}`)
+      assert.ok(grokFailure instanceof GrokError && grokFailure.status === status)
+      assert.ok(pullFailure instanceof PostError && pullFailure.status === status)
+    })
+  }
+})
+
+it.effect("gives up instead of retrying before a long Retry-After has passed", effect () => {
+  const reply = { status: 429, body: `{"detail":"slow down"}`, headers: { "retry-after": "7" } }
+  const post = fakeHttp([reply])
+  const grok = fakeHttp([reply])
+  const pull = fakeHttp([reply])
+  const postFiber = fork exit(postOne(post.layer))
+  const grokFiber = fork exit(completeOne(grok.layer))
+  const pullFiber = fork exit(pullOne(pull.layer))
+  try TestClock.adjust("1 minute")
+  const postFailure = failureOf(join postFiber)
+  const grokFailure = failureOf(join grokFiber)
+  const pullFailure = failureOf(join pullFiber)
+  try Effect.try(() => {
+    assert.deepStrictEqual([post.calls.length, grok.calls.length, pull.calls.length], [1, 1, 1])
+    assert.ok(postFailure instanceof PostError && postFailure.status === 429)
+    assert.ok(grokFailure instanceof GrokError && grokFailure.status === 429)
+    assert.ok(pullFailure instanceof PostError && pullFailure.status === 429)
+  })
+})
+
+it.effect("waits for a Retry-After given as seconds or as an HTTP date", effect () => {
+  // The test clock starts at the epoch, so both values ask for three seconds.
+  for (const value of ["3", "Thu, 01 Jan 1970 00:00:03 GMT"]) {
+    provide TestClock.layer() {
+      const http = fakeHttp([
+        { status: 429, body: `{"detail":"slow down"}`, headers: { "retry-after": value } },
+        { status: 201, body: `{"data":{"id":"t1"}}` },
+      ])
+      const fiber = fork postOne(http.layer)
+      try TestClock.adjust("2900 millis")
+      const early = http.calls.length
+      try TestClock.adjust("200 millis")
+      const posted = join fiber
+      try Effect.try(() => {
+        assert.strictEqual(early, 1, value)
+        assert.strictEqual(http.calls.length, 2, value)
+        assert.deepStrictEqual(posted.ids, ["t1"])
+      })
+    }
+  }
+})

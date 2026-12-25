@@ -170,20 +170,46 @@ export function byEngagement(posts: ReadonlyArray<Post>): ReadonlyArray<Post> {
   return [...posts].sort((left, right) => engagement(right) - engagement(left))
 }
 
-// Posts worth imitating: original, no link, long enough to carry an idea,
-// short enough to be a single post, and clean under the linter's errors.
-export function exemplary(posts: ReadonlyArray<Post>): ReadonlyArray<Post> {
-  return byEngagement(originals(posts)).filter((post) => {
-    const length = weightedLength(post.text)
-    if (length < 40 || length > 280) return false
-    if (urls(post.text).length > 0) return false
-    if (/^@/.test(post.text)) return false
-    return lint([post.text], { allowEmoji: true }).ok
-  })
+// Lint verdicts by text. The deck reloads the corpus on every refresh, and the
+// verdict depends on nothing but the text, so this never goes stale. Only texts
+// that already passed the length and link checks get here, which keeps keys short.
+const MAX_LINT_VERDICTS = 50_000
+const lintVerdicts = new Map<string, boolean>()
+
+function passesLint(text: string): boolean {
+  const cached = lintVerdicts.get(text)
+  if (cached !== undefined) return cached
+  const ok = lint([text], { allowEmoji: true }).ok
+  if (lintVerdicts.size >= MAX_LINT_VERDICTS) lintVerdicts.clear()
+  lintVerdicts.set(text, ok)
+  return ok
 }
 
+// Posts worth imitating: original, no link, long enough to carry an idea,
+// short enough to be a single post, and clean under the linter's errors.
+function isExemplary(post: Post): boolean {
+  const length = weightedLength(post.text)
+  if (length < 40 || length > 280) return false
+  if (urls(post.text).length > 0) return false
+  if (/^@/.test(post.text)) return false
+  return passesLint(post.text)
+}
+
+export function exemplary(posts: ReadonlyArray<Post>): ReadonlyArray<Post> {
+  return byEngagement(originals(posts)).filter(isExemplary)
+}
+
+// The first `count` exemplary posts. Stops there, so a large corpus is not
+// linted in full to pick a dozen.
 export function topExamples(posts: ReadonlyArray<Post>, count: number = 12): ReadonlyArray<string> {
-  return exemplary(posts).slice(0, count).map((post) => post.text)
+  // Preserve slice(0, count) for negative and non-integer counts.
+  if (!Number.isInteger(count) || count < 0) return exemplary(posts).slice(0, count).map((post) => post.text)
+  const examples: Array<string> = []
+  for (const post of byEngagement(originals(posts))) {
+    if (examples.length >= count) break
+    if (isExemplary(post)) examples.push(post.text)
+  }
+  return examples
 }
 
 export interface CorpusStats {

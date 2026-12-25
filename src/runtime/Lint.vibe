@@ -277,9 +277,23 @@ function normalizeQuotes(text: string): string {
   return text.replace(/[‘’]/g, "'").replace(/[“”]/g, "\"")
 }
 
+// Lowercases for the substring prefilter in `findPhrases`. `toLowerCase` leaves
+// U+017F alone, but a case-insensitive Unicode regex matches it against "s".
+function foldForSearch(text: string): string {
+  return text.toLowerCase().replace(/\u017F/g, "s")
+}
+
+// A phrase that is not a substring cannot match, so its regex is only built and
+// run on a substring hit. Phrases beyond ASCII always use the regex, because
+// `toLowerCase` and regex case folding disagree on some of those letters.
 function findPhrases(text: string, phrases: ReadonlyArray<string>): ReadonlyArray<string> {
   const normalized = normalizeQuotes(text)
-  return phrases.filter((phrase) => phrase.length > 0 && phrasePattern(phrase).test(normalized))
+  const folded = foldForSearch(normalized)
+  return phrases.filter((phrase) =>
+    phrase.length > 0
+    && (/[^\x20-\x7E]/.test(phrase) || folded.includes(phrase.toLowerCase()))
+    && phrasePattern(phrase).test(normalized)
+  )
 }
 
 function findWords(text: string, words: ReadonlyArray<string>): ReadonlyArray<string> {

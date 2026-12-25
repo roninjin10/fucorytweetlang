@@ -169,3 +169,29 @@ it.effect("decodes entities in one pass and ignores empty reply ids", effect () 
     assert.strictEqual(posts[0]?.isReply, false)
   })
 })
+
+it.effect("topExamples matches the head of exemplary, including ties and short corpora", effect () => {
+  try Effect.try(() => {
+    const posts = Array.from({ length: 60 }, (_, index) => ({
+      id: String(index),
+      text: index % 3 === 0
+        ? `build ${index} is a robust, seamless game-changer for the whole team today.`
+        : `build ${index} went from 41s to 12s after we deleted one cache layer.`,
+      createdAt: "2026-11-30T10:00:00.000Z",
+      likes: index % 4,
+      reposts: 0,
+      replies: 0,
+      isReply: index % 5 === 0,
+      isRepost: false,
+    }))
+    const all = exemplary(posts).map((post) => post.text)
+    assert.strictEqual(all.length, 32)
+    for (const count of [-2, 0, 1, 1.5, 12, 32, 100, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.deepStrictEqual(topExamples(posts, count), all.slice(0, count))
+    }
+    // A second pass reads cached verdicts and must agree with the first.
+    assert.deepStrictEqual(exemplary(posts).map((post) => post.text), all)
+    assert.strictEqual(stats(posts).exemplary, all.length)
+    assert.deepStrictEqual(topExamples([], 12), [])
+  })
+})

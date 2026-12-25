@@ -171,3 +171,17 @@ check("catches smart-quoted slop, quoted slop words, ZWJ/keycap emoji and avoids
   assert.ok(rulesOf("This is **bold** markdown.").includes("markdown"))
   assert.ok(rulesOf("This is __underlined__ markdown.").includes("markdown"))
 })
+
+check("phrase matching ignores case, including Unicode case folding", () => {
+  const neverRules = (text: string, never: string) =>
+    lint([text], { voice: { ...DEFAULT_VOICE, never: [never] } }).issues.map((issue) => issue.rule)
+  assert.include(rulesOf("LET THAT SINK IN"), "slop-phrase")
+  // U+017F (long s) and U+212A (Kelvin sign) fold to "s" and "k".
+  assert.include(rulesOf("\u017Ftay tuned for the build"), "slop-phrase")
+  assert.include(rulesOf("buc\u212Ale up for the build"), "slop-phrase")
+  // Final and medial sigma fold together in a regex but not in toLowerCase.
+  assert.include(neverRules("\u039F\u0394\u039F\u03A3 is closed", "\u03BF\u03B4\u03BF\u03C3"), "voice-never")
+  // A substring hit is not enough: the phrase has to stand on its own.
+  assert.notInclude(rulesOf("the outlet that sinks in water"), "slop-phrase")
+  assert.notInclude(neverRules("we shipped synergyx today", "synergy"), "voice-never")
+})

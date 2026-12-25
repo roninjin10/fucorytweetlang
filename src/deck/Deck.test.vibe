@@ -431,10 +431,10 @@ it.live("drives the whole deck through its API (routes, cancel, discard, origins
         const corpusPage = try call(handler, "GET", "/api/corpus")
         const derived = try call(handler, "POST", "/api/voice/derive")
         const bad = try call(handler, "POST", "/api/compose", { thoughtId: "missing" })
-        const lintBad = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: ["Let that sink in #ai"] })
-        const emptyEdit = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: [] })
         const scheduledId = String(scheduled.json["id"])
         const cancelled = try call(handler, "POST", `/api/schedule/${scheduledId}/cancel`)
+        const lintBad = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: ["Let that sink in #ai"] })
+        const emptyEdit = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: [] })
         const postedBad = try call(handler, "POST", `/api/drafts/${draftId}/post`)
         const discarded = try call(handler, "POST", `/api/drafts/${draftId}/discard`)
         const crossOrigin = try call(
@@ -509,3 +509,93 @@ it.live("drives the whole deck through its API (routes, cancel, discard, origins
     }),
     Layer.empty,
   ))
+
+it.live("discarding a scheduled draft cancels its queue entry", () =>
+  scoped(effect {
+    const grok = scripted([drafts, card(4), drafts.candidates[0], card(5)])
+    const poster = recording()
+    provide Layer.mergeAll(grok.layer, memoryStore, memoryWorkspace, memoryCorpus, poster.layer, FetchHttpClient.layer) {
+      const handler = try HttpRouter.toHttpEffect(app("<html>deck</html>"))
+      const thought = try call(handler, "POST", "/api/thoughts", { text: "discard test" })
+      const composed = try call(handler, "POST", "/api/compose", { thoughtId: String(thought.json["id"]) })
+      const draftId = String(composed.json["id"])
+      const scheduled = try call(handler, "POST", `/api/drafts/${draftId}/schedule`, { at: "2020-01-01T00:00:00Z" })
+      const discarded = try call(handler, "POST", `/api/drafts/${draftId}/discard`)
+      const published = try call(handler, "POST", "/api/publish-due")
+      const state = try call(handler, "GET", "/api/state")
+      try Effect.try(() => {
+        assert.strictEqual(scheduled.status, 200)
+        assert.strictEqual(discarded.status, 200)
+        assert.strictEqual(discarded.json["status"], "discarded")
+        assert.deepStrictEqual(published.json["outcomes"], [])
+        assert.deepStrictEqual(poster.posted, [])
+        const schedule = state.json["schedule"] as ReadonlyArray<{ status: string }>
+        assert.deepStrictEqual(schedule.map((post) => post.status), ["cancelled"])
+      })
+    }
+  }))
+
+it.live("refuses to edit a scheduled draft until its queue entry is cancelled", () =>
+  scoped(effect {
+    const grok = scripted([drafts, card(4), drafts.candidates[0], card(5)])
+    const poster = recording()
+    provide Layer.mergeAll(grok.layer, memoryStore, memoryWorkspace, memoryCorpus, poster.layer, FetchHttpClient.layer) {
+      const edited = "deleted one stale cache and the build got 40% faster."
+      const handler = try HttpRouter.toHttpEffect(app("<html>deck</html>"))
+      const thought = try call(handler, "POST", "/api/thoughts", { text: "edit test" })
+      const composed = try call(handler, "POST", "/api/compose", { thoughtId: String(thought.json["id"]) })
+      const draftId = String(composed.json["id"])
+      const at = "2020-01-01T00:00:00Z"
+      const scheduled = try call(handler, "POST", `/api/drafts/${draftId}/schedule`, { at })
+      const refused = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: [edited] })
+      const state = try call(handler, "GET", "/api/state")
+      try call(handler, "POST", `/api/schedule/${String(scheduled.json["id"])}/cancel`)
+      const accepted = try call(handler, "PUT", `/api/drafts/${draftId}/text`, { posts: [edited] })
+      const rescheduled = try call(handler, "POST", `/api/drafts/${draftId}/schedule`, { at })
+      try call(handler, "POST", "/api/publish-due")
+      try Effect.try(() => {
+        assert.strictEqual(refused.status, 409)
+        const workspace = state.json["workspace"] as {
+          drafts: ReadonlyArray<{ result: { best: { draft: { posts: ReadonlyArray<string> } } } }>
+        }
+        assert.deepStrictEqual(workspace.drafts[0]?.result.best.draft.posts, drafts.candidates[0]?.posts)
+        assert.strictEqual(accepted.status, 200)
+        assert.strictEqual(rescheduled.status, 200)
+        assert.deepStrictEqual(poster.posted, [[edited]])
+      })
+    }
+  }))
+
+it.live("refuses to discard a scheduled draft while it is being published", () =>
+  scoped(effect {
+    const started = try Deferred.make<void>()
+    const finish = try Deferred.make<void>()
+    const heldPoster = Layer.succeed(Poster, {
+      effect post() {
+        try Deferred.succeed(started, undefined)
+        try Deferred.await(finish)
+        return { ids: ["x-1"], urls: [] }
+      },
+    })
+    const grok = scripted([drafts, card(4), drafts.candidates[0], card(5)])
+    provide Layer.mergeAll(grok.layer, memoryStore, memoryWorkspace, memoryCorpus, heldPoster, FetchHttpClient.layer) {
+      const handler = try HttpRouter.toHttpEffect(app("<html>deck</html>"))
+      const thought = try call(handler, "POST", "/api/thoughts", { text: "in-flight test" })
+      const composed = try call(handler, "POST", "/api/compose", { thoughtId: String(thought.json["id"]) })
+      const draftId = String(composed.json["id"])
+      try call(handler, "POST", `/api/drafts/${draftId}/schedule`, { at: "2020-01-01T00:00:00Z" })
+      const publishing = fork call(handler, "POST", "/api/publish-due")
+      try Deferred.await(started)
+      const discarded = try call(handler, "POST", `/api/drafts/${draftId}/discard`)
+      try Deferred.succeed(finish, undefined)
+      try join publishing
+      const state = try call(handler, "GET", "/api/state")
+      try Effect.try(() => {
+        assert.strictEqual(discarded.status, 409)
+        const workspace = state.json["workspace"] as { drafts: ReadonlyArray<{ status: string }> }
+        assert.strictEqual(workspace.drafts[0]?.status, "scheduled")
+        const schedule = state.json["schedule"] as ReadonlyArray<{ status: string }>
+        assert.strictEqual(schedule[0]?.status, "posted")
+      })
+    }
+  }))
