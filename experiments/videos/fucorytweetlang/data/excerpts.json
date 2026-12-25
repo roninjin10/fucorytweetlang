@@ -1,0 +1,72 @@
+{
+ "sha": "f5965ebcb4cfc75332430001053b379285cdcdfa",
+ "excerpts": {
+  "lower": {
+   "path": "src/compiler/Lower.vibe",
+   "first": 1227,
+   "last": 1227,
+   "lines": [
+    "          out += `${indent}${exported ? \"export \" : \"\"}const ${name}: ${lowered}${blankLines(countLines(span))}`"
+   ]
+  },
+  "retry": {
+   "path": "src/runtime/Compose.vibe",
+   "first": 216,
+   "last": 222,
+   "lines": [
+    "  for (const round of [1, 2]) {",
+    "    const drafts = try askDrafts(spec, feedback, prompts)",
+    "    const linted = drafts.map((draft) => withLint(spec, draft))",
+    "    candidates = [...candidates, ...linted]",
+    "    if (!has(\"lint\") || linted.some((candidate) => candidate.lint.ok) || round === 2) break",
+    "    feedback = feedbackOf(linted.map((candidate) => candidate.lint))",
+    "  }"
+   ]
+  },
+  "judge": {
+   "path": "src/runtime/Compose.vibe",
+   "first": 232,
+   "last": 235,
+   "lines": [
+    "    for concurrent(3) (const candidate of pool) {",
+    "      const scorecard = try askJudge(spec, candidate.draft, prompts)",
+    "      scored.push({ ...candidate, scorecard })",
+    "    }"
+   ]
+  },
+  "gate": {
+   "path": "src/runtime/Model.vibe",
+   "first": 194,
+   "last": 195,
+   "lines": [
+    "    const passes = gate.op === \">=\" ? got >= gate.value : got <= gate.value",
+    "    if (!passes) failures.push({ dimension: gate.dimension, op: gate.op, wanted: gate.value, got })"
+   ]
+  },
+  "claim": {
+   "path": "src/runtime/Store.vibe",
+   "first": 97,
+   "last": 106,
+   "lines": [
+    "        effect tryClaim(id) {",
+    "          return try lock.withPermits(1)(effect {",
+    "            if (inFlight.has(id)) return undefined",
+    "            const posts = try readPosts(fs, path)",
+    "            const found = posts.find((post) => post.id === id)",
+    "            if (found === undefined || found.status !== \"pending\") return undefined",
+    "            inFlight.add(id)",
+    "            return found",
+    "          })",
+    "        },"
+   ]
+  },
+  "dryrun": {
+   "path": "src/runtime/Live.vibe",
+   "first": 25,
+   "last": 25,
+   "lines": [
+    "    options.dryRun === false ? XLive : DryRunPoster,"
+   ]
+  }
+ }
+}

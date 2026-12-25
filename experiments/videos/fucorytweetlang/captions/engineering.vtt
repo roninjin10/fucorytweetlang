@@ -1,0 +1,86 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:03.250
+Let's follow one run command through the source.
+
+2
+00:00:03.250 --> 00:00:09.250
+Four modules lead to the model. The result goes to a queue,
+and is published later.
+
+3
+00:00:09.250 --> 00:00:12.833
+First, the compiler reads forms like thought and rubric.
+
+4
+00:00:12.833 --> 00:00:17.458
+Each becomes one typed constant, on the line where the form
+began.
+
+5
+00:00:17.458 --> 00:00:22.458
+Blank lines fill the gap, so type errors point at the right
+place.
+
+6
+00:00:22.458 --> 00:00:25.708
+Compose asks for drafts and lints each one.
+
+7
+00:00:25.708 --> 00:00:28.958
+One clean draft is enough to move on.
+
+8
+00:00:28.958 --> 00:00:34.625
+If all of them fail, the errors go back to the model for one
+retry.
+
+9
+00:00:34.625 --> 00:00:38.917
+Here is the recorded traffic. One request returns all four
+drafts.
+
+10
+00:00:38.917 --> 00:00:42.875
+The two clean drafts are judged at the same time.
+
+11
+00:00:42.875 --> 00:00:47.167
+Then the winner is rewritten, and the rewrite is judged too.
+
+12
+00:00:47.167 --> 00:00:50.750
+The final decision is a comparison in ordinary code.
+
+13
+00:00:50.750 --> 00:00:55.375
+The rewrite passes all four rows. The second draft would fail
+two.
+
+14
+00:00:55.375 --> 00:00:59.667
+The model gives the scores, but it cannot skip the gate.
+
+15
+00:00:59.667 --> 00:01:03.958
+To publish, the store claims a pending post under a lock.
+
+16
+00:01:03.958 --> 00:01:10.333
+The post is then marked posted or failed. Without the live
+flag, a dry run handles it.
+
+17
+00:01:10.333 --> 00:01:14.958
+The claim is held in memory, so use one publisher per queue.
+
+18
+00:01:14.958 --> 00:01:20.625
+The local work is quick: each of these steps has a median
+under 130 microseconds.
+
+19
+00:01:20.625 --> 00:01:26.625
+In real use, the wait should come from the model, though we
+did not measure it.
