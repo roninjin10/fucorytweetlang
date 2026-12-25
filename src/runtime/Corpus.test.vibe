@@ -186,7 +186,7 @@ it.effect("topExamples matches the head of exemplary, including ties and short c
     }))
     const all = exemplary(posts).map((post) => post.text)
     assert.strictEqual(all.length, 32)
-    for (const count of [0, 1, 12, 32, 100]) {
+    for (const count of [-2, 0, 1, 1.5, 12, 32, 100, Number.NaN, Number.POSITIVE_INFINITY]) {
       assert.deepStrictEqual(topExamples(posts, count), all.slice(0, count))
     }
     // A second pass reads cached verdicts and must agree with the first.

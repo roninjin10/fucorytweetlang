@@ -202,6 +202,8 @@ export function exemplary(posts: ReadonlyArray<Post>): ReadonlyArray<Post> {
 // The first `count` exemplary posts. Stops there, so a large corpus is not
 // linted in full to pick a dozen.
 export function topExamples(posts: ReadonlyArray<Post>, count: number = 12): ReadonlyArray<string> {
+  // Preserve slice(0, count) for negative and non-integer counts.
+  if (!Number.isInteger(count) || count < 0) return exemplary(posts).slice(0, count).map((post) => post.text)
   const examples: Array<string> = []
   for (const post of byEngagement(originals(posts))) {
     if (examples.length >= count) break
