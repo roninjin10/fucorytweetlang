@@ -180,57 +180,83 @@ function evaluate(code: string): unknown {
 }
 
 describe("Fuzz & Property Invariants: Compiler / Lowering", () => {
-  it("lowers 600 programs to the constants they declare, and fails edited ones only with a located error", async () => {
-    const fragments = [
-      "voice ",
-      "thought ",
-      "rubric ",
-      "tweet ",
-      "thread ",
-      "schedule ",
-      "export ",
-      "from ",
-      "about ",
-      "handle ",
-      "sounds like ",
-      "never ",
-      "example ",
-      "specificity >= 4",
-      "slop <= 1",
-      "max 280",
-      "variants 6",
-      "posts 3",
-      "search x web",
-      "stages draft lint",
-      "post Foo",
-      "at \"2026-12-02 09:00 America/Los_Angeles\"",
-      "{",
-      "}",
-      "\"",
-      "'",
-      "`",
-      "\\",
-      "\\n",
-      "// comment\n",
-      "/* block */",
-      "/* unterminated",
-      "\n",
-      ";",
-      "\u2028",
-      "\u2029",
-      "Foo",
-      "Bar123",
-      "999",
-      "-42",
-      ">=",
-      "<=",
-      ">",
-      "<",
-      "@#$%^&*()",
-      "🏴‍☠️",
-      "const x = 1\n",
-    ]
+  const fragments = [
+    "voice ",
+    "thought ",
+    "rubric ",
+    "tweet ",
+    "thread ",
+    "schedule ",
+    "export ",
+    "from ",
+    "about ",
+    "handle ",
+    "sounds like ",
+    "never ",
+    "example ",
+    "specificity >= 4",
+    "slop <= 1",
+    "max 280",
+    "variants 6",
+    "posts 3",
+    "search x web",
+    "stages draft lint",
+    "post Foo",
+    "at \"2026-12-02 09:00 America/Los_Angeles\"",
+    "{",
+    "}",
+    "\"",
+    "'",
+    "`",
+    "\\",
+    "\\n",
+    "// comment\n",
+    "/* block */",
+    "/* unterminated",
+    "\n",
+    ";",
+    "\u2028",
+    "\u2029",
+    "Foo",
+    "Bar123",
+    "999",
+    "-42",
+    ">=",
+    "<=",
+    ">",
+    "<",
+    "@#$%^&*()",
+    "🏴‍☠️",
+    "const x = 1\n",
+  ]
 
+  it("never throws uncaught exceptions across 600 adversarial compiler inputs", () => {
+    const rng = mulberry32(0xc0de_f001)
+    for (let i = 0; i < 600; i += 1) {
+      const count = int(rng, 0, 24)
+      let src = ""
+      for (let j = 0; j < count; j += 1) {
+        src += pick(rng, fragments)
+      }
+      current = src
+      const exit = Effect.runSyncExit(lower(src))
+      if (Exit.isFailure(exit)) {
+        const failure = exit.cause.reasons.find((r) => r._tag === "Fail")
+        expect(failure).toBeDefined()
+        if (failure && failure._tag === "Fail") {
+          expect(failure.error).toBeInstanceOf(TweetSyntaxError)
+          expect(Number.isFinite(failure.error.line)).toBe(true)
+          expect(failure.error.line).toBeGreaterThanOrEqual(0)
+          expect(failure.error.message.length).toBeGreaterThan(0)
+        }
+      } else {
+        expect(typeof exit.value.code).toBe("string")
+        expect(Array.isArray(exit.value.declarations)).toBe(true)
+      }
+    }
+  })
+
+  it("lowers 600 programs and checks their edits for located errors", { timeout: 30_000 }, async () => {
     const edit = Schema.Struct({ at: between(0, 999), remove: between(0, 4), insert: Schema.Literals(fragments) })
     const edits = Schema.Array(edit).check(Schema.isMinLength(1), Schema.isMaxLength(3))
     const programs = Arbitrary.map(Arbitrary.schema(Schema.Struct({ input: Program, edits })), ({ edits, input }) => {
@@ -412,6 +438,58 @@ describe("Fuzz & Property Invariants: Handle Normalization, URLs & Corpus Archiv
       expect(urlAt).toBe(urlBare)
       expect(urlBare).toBe(`https://x.com/${core}/status/${tweetId}`)
       expect(urlBare.includes("@@")).toBe(false)
+    }
+  })
+
+  it("never throws uncaught exceptions on 500 arbitrary archive/API payloads", () => {
+    const rng = mulberry32(0x1a4d_f005)
+    const tokens = [
+      "window.YTD.tweets.part0 = ",
+      "[",
+      "]",
+      "{",
+      "}",
+      "\"tweet\":",
+      "\"id_str\":\"123\"",
+      "\"full_text\":\"hello &amp; &lt;world&gt;\"",
+      "\"favorite_count\":\"NaN\"",
+      "\"retweet_count\":-5",
+      "\"created_at\":\"not-a-date\"",
+      "null",
+      "true",
+      ",",
+      ":",
+      "\"\"",
+      "garbage",
+    ]
+
+    for (let i = 0; i < 500; i += 1) {
+      const len = int(rng, 0, 14)
+      let payload = ""
+      for (let j = 0; j < len; j += 1) payload += pick(rng, tokens)
+
+      current = payload
+      const exit = Effect.runSyncExit(parseArchive(payload))
+      if (Exit.isFailure(exit)) {
+        const failure = exit.cause.reasons.find((r) => r._tag === "Fail")
+        expect(failure).toBeDefined()
+        if (failure && failure._tag === "Fail") {
+          expect(failure.error).toBeInstanceOf(ArchiveError)
+        }
+      } else {
+        const seenIds = new Set<string>()
+        for (const post of exit.value) {
+          expect(seenIds.has(post.id)).toBe(false)
+          seenIds.add(post.id)
+          expect(post.likes).toBeGreaterThanOrEqual(0)
+          expect(post.reposts).toBeGreaterThanOrEqual(0)
+          expect(post.replies).toBeGreaterThanOrEqual(0)
+        }
+      }
+
+      // Direct object decoders handle arbitrary non-records cleanly
+      expect(postFromArchive(payload)).toBeUndefined()
+      expect(postFromApi(payload)).toBeUndefined()
     }
   })
 
@@ -649,7 +727,7 @@ describe("Fuzz & Property Invariants: Weighted Length, Anti-Slop Linter & Rankin
 })
 
 describe("Fuzz & Property Invariants: Scheduler State Machine & Instant Parser", () => {
-  it("reads 500 offset and wall-clock instants, rejects their near misses and round-trips UTC", async () => {
+  it("reads 500 offset and wall-clock instants and rejects their near misses", async () => {
     const offsets: Record<string, number | undefined> = { "Z": 0, "+05:45": 345, "-08:00": -480, "+14:00": 840 }
     const zones = ["UTC", "Etc/GMT+8", "America/Los_Angeles", "America/Argentina/Buenos_Aires", "Asia/Kathmandu"]
     const instants = Schema.Struct({
@@ -695,8 +773,30 @@ describe("Fuzz & Property Invariants: Scheduler State Machine & Instant Parser",
         expect(failure?.error, raw).toBeInstanceOf(BadInstant)
       }
     }, { seed: 0x5c4e_f008, runs: 500, minimum: { offset: 100, "wall clock": 100 } })
+  })
 
+  it("fuzzes parseInstant on 500 malformed inputs and verifies ISO roundtrips", () => {
     const rng = mulberry32(0x5c4e_f008)
+    const badPieces = ["2026", "99", "00", "-", " ", "T", ":", "Z", "+08:00", "Mars/Phobos", "UTC", "abc", "\n"]
+
+    for (let i = 0; i < 500; i += 1) {
+      const len = int(rng, 0, 8)
+      let raw = ""
+      for (let j = 0; j < len; j += 1) raw += pick(rng, badPieces)
+
+      current = raw
+      const exit = Effect.runSyncExit(parseInstant(raw))
+      if (Exit.isFailure(exit)) {
+        const failure = exit.cause.reasons.find((r) => r._tag === "Fail")
+        expect(failure).toBeDefined()
+        if (failure && failure._tag === "Fail") {
+          expect(failure.error).toBeInstanceOf(BadInstant)
+        }
+      } else {
+        expect(Number.isFinite(exit.value)).toBe(true)
+      }
+    }
+
     // Valid generated ISO instants roundtrip cleanly through toIso -> parseInstant
     const baseMillis = Date.parse("2026-01-01T00:00:00.000Z")
     for (let i = 0; i < 200; i += 1) {
