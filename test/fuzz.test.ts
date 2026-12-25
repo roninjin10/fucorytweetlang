@@ -1,5 +1,5 @@
-import { Effect, Exit, Layer } from "effect"
-import { describe, expect, it } from "vitest"
+import { Arbitrary, Effect, Exit, Layer, Schema } from "effect"
+import { beforeEach, describe, expect, it } from "vitest"
 import { lower, TweetSyntaxError } from "../src/compiler/Lower.vibe"
 import { rank } from "../src/runtime/Compose.vibe"
 import {
@@ -16,7 +16,10 @@ import { fits, overBy, urls, weightedLength } from "../src/runtime/Length.vibe"
 import { lint } from "../src/runtime/Lint.vibe"
 import {
   type Candidate,
+  DEFAULT_MODEL,
+  DEFAULT_RUBRIC,
   DEFAULT_VOICE,
+  defaultSpec,
   type Dimension,
   DIMENSIONS,
   gateFailures,
@@ -59,9 +62,125 @@ function randomString(rng: () => number, alphabet: string, minLen: number, maxLe
   return out
 }
 
+// The input the running loop is on, printed when its test fails.
+let current: unknown
+beforeEach(({ onTestFailed }) => {
+  current = undefined
+  onTestFailed(() => {
+    if (current !== undefined) console.error(`Last input: ${JSON.stringify(current)}`)
+  })
+})
+
+// Checks a property over a fixed seed. A failure prints the shrunk input and a replay token, which reruns that one
+// case when passed as `replay`. `minimum` is how many cases have to reach each label, so a generator that stops
+// producing what its property is about fails instead of passing on nothing.
+async function check<A>(
+  arbitrary: Arbitrary.Arbitrary<A>,
+  property: (value: A, reached: (label: string) => void) => void,
+  { minimum, ...options }: Arbitrary.CheckOptions & { readonly minimum: Readonly<Record<string, number>> },
+): Promise<void> {
+  const counts = new Map<string, number>()
+  const attempt = (value: A) =>
+    Effect.try({
+      try: () => {
+        const labels = new Set<string>()
+        property(value, (label) => labels.add(label))
+        for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1)
+        return true
+      },
+      catch: (error) => error,
+    })
+  const result = await Effect.runPromise(Arbitrary.checkEffect(arbitrary, attempt, options))
+  const failure = Arbitrary.formatCheckFailure(result)
+  if (failure !== undefined) {
+    const cause = result._tag === "Falsified" && "error" in result.failure ? result.failure.error : undefined
+    throw new Error(failure, { cause })
+  }
+  for (const [label, least] of Object.entries(minimum)) {
+    expect(counts.get(label) ?? 0, `cases that reached "${label}"`).toBeGreaterThanOrEqual(least)
+  }
+}
+
+const between = (minimum: number, maximum: number) => Schema.Int.check(Schema.isBetween({ minimum, maximum }))
+
+const oneOf = <A>(options: ReadonlyArray<A>): Arbitrary.Arbitrary<A> =>
+  Arbitrary.map(Arbitrary.schema(between(0, options.length - 1)), (index) => options[index]!)
+
+// Text made of the pieces that break quoting, brace matching and line counting.
+const Text = Schema.Array(
+  Schema.Literals(["ship", " ", "\"", "'", "`", "\\", "\n", "\r\n", "\t", "\u2028", "{", "}", "//", "/*"]),
+).check(Schema.isMaxLength(6))
+
+const Program = Schema.Struct({
+  quote: Schema.Literals(["\"", "'", "`"]),
+  texts: Schema.Array(Text).check(Schema.isMinLength(8), Schema.isMaxLength(8)),
+  gate: Schema.Struct({
+    dimension: Schema.Literals(DIMENSIONS),
+    op: Schema.Literals([">=", "<="]),
+    value: between(1, 5),
+  }),
+  max: between(1, 25_000),
+  variants: between(1, 10),
+  posts: between(2, 10),
+  search: Schema.Literals(["x", "web"]),
+})
+
+// A `.tweet` program with all six forms, and the constants that lowering it has to declare.
+function program({ gate, max, posts, quote, search, texts, variants }: typeof Program.Type) {
+  const [about, soundsLike, never, example, text, context, inline, at] = texts.map((pieces) => pieces.join(""))
+  const V = { name: "V", about, soundsLike, never: [never, "emoji"], examples: [example] }
+  const T = { name: "T", text, context }
+  const R = { name: "R", gates: [gate] }
+  const P = { ...defaultSpec(T, V), name: "P", max, variants, rubric: R, search: [search] }
+  const L = { ...defaultSpec({ name: "L", text: inline }, DEFAULT_VOICE), format: "thread", posts }
+  const S = { name: "S", spec: P, at }
+  // Double quotes use escapes; the other two keep their line breaks, so a string can span lines.
+  const write = (value: string) =>
+    quote === "\""
+      ? JSON.stringify(value)
+      : quote + value.replaceAll("\\", "\\\\").replaceAll(quote, `\\${quote}`) + quote
+  const source = `// voice A {
+const brace = "{", regex = /{/g, page = \`
+voice B {
+\`
+voice V { // not the end }
+  about ${write(about)}
+  sounds like ${write(soundsLike)}
+  never ${write(never)}, "emoji"
+  example ${write(example)}
+}
+thought T {
+  ${write(text)}
+  context ${write(context)}
+}
+rubric R { ${gate.dimension} ${gate.op} ${gate.value} }
+tweet P from T {
+  voice V
+  rubric R
+  max ${max}
+  variants ${variants}
+  search ${search}
+}
+thread L ${write(inline)} {
+  posts ${posts}
+}
+schedule S {
+  post P
+  at ${write(at)}
+}
+// end`
+  return { source, constants: { V, T, R, P, L, S } }
+}
+
+// Runs lowered code as plain JS, to compare what the compiler wrote with what the program said.
+function evaluate(code: string): unknown {
+  const js = code.replace(/^import .*$/gm, "").replace(/^export const (\w+): \w+ = /gm, "const $1 = ")
+  const run = new Function("DEFAULT_MODEL", "DEFAULT_RUBRIC", "DEFAULT_VOICE", `${js}\nreturn { V, T, R, P, L, S }`)
+  return run(DEFAULT_MODEL, DEFAULT_RUBRIC, DEFAULT_VOICE)
+}
+
 describe("Fuzz & Property Invariants: Compiler / Lowering", () => {
-  it("never throws uncaught exceptions across 600 adversarial compiler inputs", () => {
-    const rng = mulberry32(0xc0de_f001)
+  it("lowers 600 programs to the constants they declare, and fails edited ones only with a located error", async () => {
     const fragments = [
       "voice ",
       "thought ",
@@ -112,27 +231,42 @@ describe("Fuzz & Property Invariants: Compiler / Lowering", () => {
       "const x = 1\n",
     ]
 
-    for (let i = 0; i < 600; i += 1) {
-      const count = int(rng, 0, 24)
-      let src = ""
-      for (let j = 0; j < count; j += 1) {
-        src += pick(rng, fragments)
-      }
-      const exit = Effect.runSyncExit(lower(src))
+    const edit = Schema.Struct({ at: between(0, 999), remove: between(0, 4), insert: Schema.Literals(fragments) })
+    const edits = Schema.Array(edit).check(Schema.isMinLength(1), Schema.isMaxLength(3))
+    const programs = Arbitrary.map(Arbitrary.schema(Schema.Struct({ input: Program, edits })), ({ edits, input }) => {
+      const { source } = program(input)
+      const edited = edits.reduce((text, { at, insert, remove }) => {
+        const start = at % (text.length + 1)
+        return text.slice(0, start) + insert + text.slice(start + remove)
+      }, source)
+      return { source, edited, input }
+    })
+
+    await check(programs, ({ edited, input, source }, reached) => {
+      const lowered = Effect.runSync(lower(source))
+      expect(evaluate(lowered.code)).toEqual(program(input).constants)
+      const lines = source.split("\n")
+      const loweredLines = lowered.code.split("\n")
+      expect(loweredLines.slice(0, 4)).toEqual(lines.slice(0, 4))
+      expect(loweredLines[lines.length - 1]).toBe("// end")
+
+      const editedLines = edited.split("\n")
+      const exit = Effect.runSyncExit(lower(edited))
       if (Exit.isFailure(exit)) {
         const failure = exit.cause.reasons.find((r) => r._tag === "Fail")
-        expect(failure).toBeDefined()
-        if (failure && failure._tag === "Fail") {
-          expect(failure.error).toBeInstanceOf(TweetSyntaxError)
-          expect(Number.isFinite(failure.error.line)).toBe(true)
-          expect(failure.error.line).toBeGreaterThanOrEqual(0)
-          expect(failure.error.message.length).toBeGreaterThan(0)
+        expect(failure?.error).toBeInstanceOf(TweetSyntaxError)
+        expect(failure?.error.message).not.toBe("")
+        expect(editedLines[failure!.error.line - 1]).toBeDefined()
+        reached("located error")
+      } else if (exit.value.declarations.length > 0) {
+        const emitted = exit.value.code.split("\n")
+        for (const { kind, line, name } of exit.value.declarations) {
+          expect(editedLines[line - 1]).toContain(`${kind} ${name}`)
+          expect(emitted[line - 1]).toContain(`const ${name}: `)
         }
-      } else {
-        expect(typeof exit.value.code).toBe("string")
-        expect(Array.isArray(exit.value.declarations)).toBe(true)
+        reached("edited declaration")
       }
-    }
+    }, { seed: 0xc0de_f001, runs: 600, minimum: { "edited declaration": 100, "located error": 100 } })
   })
 
   it("preserves exact source line numbers and declaration metadata across 300 generated programs", () => {
@@ -176,6 +310,7 @@ describe("Fuzz & Property Invariants: Compiler / Lowering", () => {
       lines.push(`// SENTINEL_${i}`)
 
       const source = lines.join("\n") + "\n"
+      current = source
       const result = Effect.runSync(lower(source))
 
       expect(result.declarations.map((d) => ({ kind: d.kind, name: d.name, line: d.line }))).toEqual([
@@ -226,6 +361,7 @@ describe("Fuzz & Property Invariants: Prompt Template Rendering (Security & Idem
 
       const template =
         `[{{${k1}}}] [{{ ${protoKey} }}] [{{inheritedSecret}}] [{{${unknownKey}}}] [{{${k2}}}]`
+      current = { template, vars }
       const rendered = render(template, vars)
 
       // 1. Prototype & inherited keys MUST NOT be expanded
@@ -262,6 +398,7 @@ describe("Fuzz & Property Invariants: Handle Normalization, URLs & Corpus Archiv
       const padR = " ".repeat(int(rng, 0, 3))
       const core = randomString(rng, handleChars, 1, 20)
       const raw = `${padL}${prefix}${core}${padR}`
+      current = raw
       const tweetId = String(int(rng, 1, 999_999_999))
 
       const norm1 = normalizeHandle(raw)
@@ -278,55 +415,77 @@ describe("Fuzz & Property Invariants: Handle Normalization, URLs & Corpus Archiv
     }
   })
 
-  it("never throws uncaught exceptions on 500 arbitrary archive/API payloads", () => {
-    const rng = mulberry32(0x1a4d_f005)
-    const tokens = [
-      "window.YTD.tweets.part0 = ",
-      "[",
-      "]",
-      "{",
-      "}",
-      "\"tweet\":",
-      "\"id_str\":\"123\"",
-      "\"full_text\":\"hello &amp; &lt;world&gt;\"",
-      "\"favorite_count\":\"NaN\"",
-      "\"retweet_count\":-5",
-      "\"created_at\":\"not-a-date\"",
-      "null",
-      "true",
-      ",",
-      ":",
-      "\"\"",
-      "garbage",
-    ]
+  it("reads the posts out of 500 archives and API payloads, and rejects the archives once cut off", async () => {
+    // What a payload holds, beside what has to come out.
+    const texts = [["ship]", "ship]"], ["&amp;", "&"], ["lt;", "lt;"], ["&lt;", "<"], ["&quot;", "\""], ["&#39;", "'"]]
+    const counts = [[7.9, 7], ["12", 12], [-5, 0], ["-5", 0], ["NaN", 0], [undefined, 0]] as const
+    const epoch = "1970-01-01T00:00:00.000Z"
+    const dates = [["2018-10-10T22:19:24+02:00", "2018-10-10T20:19:24.000Z"], ["not-a-date", epoch], [undefined, epoch]]
+    const notPosts = [null, 5, "text", [], {}, { tweet: { id_str: "1" } }, { id_str: 1, full_text: "numeric id" }]
 
-    for (let i = 0; i < 500; i += 1) {
-      const len = int(rng, 0, 14)
-      let payload = ""
-      for (let j = 0; j < len; j += 1) payload += pick(rng, tokens)
-
-      const exit = Effect.runSyncExit(parseArchive(payload))
-      if (Exit.isFailure(exit)) {
-        const failure = exit.cause.reasons.find((r) => r._tag === "Fail")
-        expect(failure).toBeDefined()
-        if (failure && failure._tag === "Fail") {
-          expect(failure.error).toBeInstanceOf(ArchiveError)
-        }
-      } else {
-        const seenIds = new Set<string>()
-        for (const post of exit.value) {
-          expect(seenIds.has(post.id)).toBe(false)
-          seenIds.add(post.id)
-          expect(post.likes).toBeGreaterThanOrEqual(0)
-          expect(post.reposts).toBeGreaterThanOrEqual(0)
-          expect(post.replies).toBeGreaterThanOrEqual(0)
-        }
+    const fields = Arbitrary.all({
+      id: oneOf(["1", "2", "3", "4"]),
+      text: Arbitrary.array(oneOf(texts), { maxLength: 4 }),
+      date: oneOf(dates),
+      likes: oneOf(counts),
+      reposts: oneOf(counts),
+      replies: oneOf(counts),
+      kind: oneOf(["original", "replied_to", "retweeted"]),
+      wrapped: oneOf([true, false]),
+    })
+    const item = Arbitrary.map(fields, ({ date, id, kind, likes, replies, reposts, text, wrapped }) => {
+      const raw = text.map(([written]) => written).join("")
+      const isReply = kind === "replied_to"
+      const isRepost = kind === "retweeted"
+      const tweet = {
+        id_str: id,
+        full_text: raw,
+        created_at: date[0],
+        favorite_count: likes[0],
+        retweet_count: reposts[0],
+        reply_count: replies[0],
+        in_reply_to_status_id_str: isReply ? "99" : "",
+        ...(isRepost && { retweeted_status: {} }),
       }
+      const public_metrics = { like_count: likes[0], retweet_count: reposts[0], reply_count: replies[0] }
+      return {
+        entry: wrapped ? { tweet } : tweet,
+        api: { id, text: raw, created_at: date[0], public_metrics, referenced_tweets: [{ type: kind }] },
+        post: {
+          id,
+          text: text.map(([, decoded]) => decoded).join(""),
+          createdAt: date[1],
+          likes: likes[1],
+          reposts: reposts[1],
+          replies: replies[1],
+          isReply,
+          isRepost,
+        },
+      }
+    })
+    const archives = Arbitrary.all({
+      items: Arbitrary.array(item, { minLength: 1, maxLength: 8 }),
+      others: Arbitrary.array(oneOf(notPosts), { maxLength: 2 }),
+      prefix: oneOf(["", "window.YTD.tweets.part0 = "]),
+      suffix: oneOf(["", ";\n"]),
+      cut: Arbitrary.schema(between(0, 1_999)),
+    })
 
-      // Direct object decoders handle arbitrary non-records cleanly
-      expect(postFromArchive(payload)).toBeUndefined()
-      expect(postFromApi(payload)).toBeUndefined()
-    }
+    await check(archives, ({ cut, items, others, prefix, suffix }, reached) => {
+      for (const { api, post } of items) expect(postFromApi(api)).toEqual(post)
+      for (const other of others) expect([postFromArchive(other), postFromApi(other)]).toEqual([undefined, undefined])
+
+      const json = JSON.stringify([...others, ...items.map(({ entry }) => entry)])
+      const posts = items.map(({ post }) => post)
+      const firsts = posts.filter(({ id }, index) => posts.findIndex((post) => post.id === id) === index)
+      expect(Effect.runSync(parseArchive(prefix + json + suffix))).toEqual(firsts)
+      if (firsts.length < posts.length) reached("duplicate id")
+      if (/"favorite_count":"?-/.test(json)) reached("negative count")
+
+      const exit = Effect.runSyncExit(parseArchive(prefix + json.slice(0, cut % json.length)))
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((r) => r._tag === "Fail") : undefined
+      expect(failure?.error).toBeInstanceOf(ArchiveError)
+    }, { seed: 0x1a4d_f005, runs: 500, minimum: { "duplicate id": 100, "negative count": 100 } })
   })
 })
 
@@ -358,6 +517,7 @@ describe("Fuzz & Property Invariants: Weighted Length, Anti-Slop Linter & Rankin
       const count = int(rng, 0, 12)
       let text = ""
       for (let j = 0; j < count; j += 1) text += pick(rng, chunks)
+      current = text
 
       const w = weightedLength(text)
       expect(Number.isInteger(w)).toBe(true)
@@ -393,6 +553,7 @@ describe("Fuzz & Property Invariants: Weighted Length, Anti-Slop Linter & Rankin
         isReply: rng() < 0.2,
         isRepost: rng() < 0.2,
       }))
+      current = posts
 
       const snapshotIds = posts.map((p) => p.id)
       const sorted1 = byEngagement(posts)
@@ -440,6 +601,7 @@ describe("Fuzz & Property Invariants: Weighted Length, Anti-Slop Linter & Rankin
           scorecard,
         }
       })
+      current = candidates
 
       const ranked1 = rank(candidates)
       const ranked2 = rank(ranked1)
@@ -469,6 +631,7 @@ describe("Fuzz & Property Invariants: Weighted Length, Anti-Slop Linter & Rankin
           value: int(rng, 1, 5),
         })),
       }
+      current = { rubric, candidate: candidates[0] }
       const sc = candidates[0]!.scorecard!
       const failures = gateFailures(rubric, sc)
       for (const f of failures) {
@@ -486,32 +649,60 @@ describe("Fuzz & Property Invariants: Weighted Length, Anti-Slop Linter & Rankin
 })
 
 describe("Fuzz & Property Invariants: Scheduler State Machine & Instant Parser", () => {
-  it("fuzzes parseInstant on 500 malformed inputs and verifies ISO/IANA roundtrips", () => {
-    const rng = mulberry32(0x5c4e_f008)
-    const badPieces = ["2026", "99", "00", "-", " ", "T", ":", "Z", "+08:00", "Mars/Phobos", "UTC", "abc", "\n"]
+  it("reads 500 offset and wall-clock instants, rejects their near misses and round-trips UTC", async () => {
+    const offsets: Record<string, number | undefined> = { "Z": 0, "+05:45": 345, "-08:00": -480, "+14:00": 840 }
+    const zones = ["UTC", "Etc/GMT+8", "America/Los_Angeles", "America/Argentina/Buenos_Aires", "Asia/Kathmandu"]
+    const instants = Schema.Struct({
+      year: between(1971, 2037),
+      month: between(1, 12),
+      day: between(1, 31),
+      // Clocks change before 04:00, when a wall-clock time can name no instant or two.
+      hour: between(4, 23),
+      minute: between(0, 59),
+      second: between(0, 59),
+      zone: Schema.Literals([...Object.keys(offsets), ...zones, "Europe/London", "Australia/Lord_Howe"]),
+    })
 
-    for (let i = 0; i < 500; i += 1) {
-      const len = int(rng, 0, 8)
-      let raw = ""
-      for (let j = 0; j < len; j += 1) raw += pick(rng, badPieces)
-
-      const exit = Effect.runSyncExit(parseInstant(raw))
-      if (Exit.isFailure(exit)) {
-        const failure = exit.cause.reasons.find((r) => r._tag === "Fail")
-        expect(failure).toBeDefined()
-        if (failure && failure._tag === "Fail") {
-          expect(failure.error).toBeInstanceOf(BadInstant)
-        }
-      } else {
-        expect(Number.isFinite(exit.value)).toBe(true)
+    await check(Arbitrary.schema(instants), ({ year, ...fields }, reached) => {
+      const offset = offsets[fields.zone]
+      const days = new Date(Date.UTC(year, fields.month, 0)).getUTCDate()
+      const valid = { ...fields, day: Math.min(fields.day, days) }
+      const write = ({ zone, ...at }: typeof valid) => {
+        const [month, day, hour, minute, second] = [at.month, at.day, at.hour, at.minute, at.second]
+          .map((value) => String(value).padStart(2, "0"))
+        const [separator, gap] = offset === undefined ? [" ", " "] : ["T", ""]
+        return `${year}-${month}-${day}${separator}${hour}:${minute}:${second}${gap}${zone}`
       }
-    }
 
+      const millis = Effect.runSync(parseInstant(write(valid)))
+      const reading = Date.UTC(year, valid.month - 1, valid.day, valid.hour, valid.minute, valid.second)
+      if (offset === undefined) {
+        const clock = new Date(millis).toLocaleString("en-US", { timeZone: valid.zone, hourCycle: "h23" })
+        const { day, hour, minute, month, second } = valid
+        expect(clock.match(/\d+/g)?.map(Number)).toEqual([month, day, year, hour, minute, second])
+        reached("wall clock")
+      } else {
+        expect(millis).toBe(reading - offset * 60_000)
+        reached("offset")
+      }
+
+      const zone = offset === undefined ? "Mars/Olympus" : "+24:00"
+      const midnight = { hour: 24, minute: 0, second: 0 }
+      const misses = [{ month: 13 }, { day: days + 1 }, midnight, { minute: 60 }, { second: 60 }, { zone }]
+      for (const raw of [write(valid).replace("-", "/"), ...misses.map((miss) => write({ ...valid, ...miss }))]) {
+        const exit = Effect.runSyncExit(parseInstant(raw))
+        const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((r) => r._tag === "Fail") : undefined
+        expect(failure?.error, raw).toBeInstanceOf(BadInstant)
+      }
+    }, { seed: 0x5c4e_f008, runs: 500, minimum: { offset: 100, "wall clock": 100 } })
+
+    const rng = mulberry32(0x5c4e_f008)
     // Valid generated ISO instants roundtrip cleanly through toIso -> parseInstant
     const baseMillis = Date.parse("2026-01-01T00:00:00.000Z")
     for (let i = 0; i < 200; i += 1) {
       const ms = baseMillis + int(rng, 0, 365 * 24 * 60) * 60_000
       const iso = toIso(ms)
+      current = iso
       const parsed = Effect.runSync(parseInstant(iso))
       expect(parsed).toBe(ms)
     }
@@ -521,6 +712,7 @@ describe("Fuzz & Property Invariants: Scheduler State Machine & Instant Parser",
     const rng = mulberry32(0x5c4e_f009)
     const statuses = ["pending", "posted", "failed", "cancelled"] as const
     const baseMillis = Date.parse("2026-12-01T00:00:00.000Z")
+    let atTheInstant = 0
 
     for (let trial = 0; trial < 500; trial += 1) {
       const count = int(rng, 0, 20)
@@ -537,8 +729,12 @@ describe("Fuzz & Property Invariants: Scheduler State Machine & Instant Parser",
         }
       })
 
-      const now1 = baseMillis + int(rng, -60_000, 20_000) * 1_000
+      // Half the time exactly when a post is scheduled, the boundary between due and upcoming.
+      const now1 = count > 0 && rng() < 0.5
+        ? Date.parse(pick(rng, posts).at)
+        : baseMillis + int(rng, -60_000, 20_000) * 1_000
       const now2 = now1 + int(rng, 0, 60_000) * 1_000
+      current = { posts, now1, now2 }
 
       const d1 = due(posts, now1)
       const u1 = upcoming(posts, now1)
@@ -559,6 +755,7 @@ describe("Fuzz & Property Invariants: Scheduler State Machine & Instant Parser",
         expect(Date.parse(d1[k]!.at)).toBeLessThanOrEqual(now1)
         if (k > 0) expect(Date.parse(d1[k - 1]!.at)).toBeLessThanOrEqual(Date.parse(d1[k]!.at))
       }
+      if (d1.some((post) => Date.parse(post.at) === now1)) atTheInstant += 1
       for (let k = 0; k < u1.length; k += 1) {
         expect(u1[k]!.status).toBe("pending")
         expect(Date.parse(u1[k]!.at)).toBeGreaterThan(now1)
@@ -571,6 +768,7 @@ describe("Fuzz & Property Invariants: Scheduler State Machine & Instant Parser",
       for (const id of d1Ids) expect(d2Ids.has(id)).toBe(true)
       for (const id of u2Ids) expect(u1Ids.has(id)).toBe(true)
     }
+    expect(atTheInstant, "schedules with a post due exactly now").toBeGreaterThanOrEqual(20)
   })
 
   it("enforces at-most-once delivery and publishDue idempotence across 100 randomized state-machine traces", async () => {
@@ -579,6 +777,7 @@ describe("Fuzz & Property Invariants: Scheduler State Machine & Instant Parser",
     for (let trace = 0; trace < 100; trace += 1) {
       const now = Date.now()
       const attemptedByPost = new Map<string, number>()
+      current = { trace }
 
       const flakyPoster = Layer.succeed(Poster, {
         post: (texts) =>
@@ -633,6 +832,7 @@ describe("Fuzz & Property Invariants: Scheduler State Machine & Instant Parser",
           expect(report2.outcomes).toEqual([])
 
           const finalPosts = yield* store.all()
+          current = finalPosts
           expect(finalPosts.length).toBe(total)
 
           for (const post of finalPosts) {
