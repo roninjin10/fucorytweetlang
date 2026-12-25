@@ -59,8 +59,8 @@ it("schedules a .tweet thread and finishes it without reposting after X breaks i
   expect(queue()).toMatchObject([{ posts, at: "2020-01-02T17:00:00.000Z", status: "pending", postedIds: [] }])
   expect(remote.sent).toEqual([])
 
-  // X is briefly over capacity, accepts the first post, then rejects the second.
-  remote.refusals = [{ status: 503, detail: "over capacity" }, undefined, { status: 403, detail: "duplicate content" }]
+  // X briefly rate limits the request, accepts the first post, then rejects the second.
+  remote.refusals = [{ status: 429, detail: "rate limited" }, undefined, { status: 403, detail: "duplicate content" }]
   const broken = await cli(1, "publish-due", "--live")
   const second = { text: SECOND, reply: { in_reply_to_tweet_id: "x-1" } }
   expect(remote.sent).toEqual([{ text: FIRST }, { text: FIRST }, second])
