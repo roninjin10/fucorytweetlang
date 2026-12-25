@@ -5,6 +5,7 @@
 // The live layer speaks the xAI Responses API over Effect's `HttpClient`;
 // the scripted layer answers from a list, for tests and offline runs.
 
+import { RETRY_READS, withRetries } from "./Http.vibe"
 import type { SearchSource } from "./Model.vibe"
 
 export error GrokError {
@@ -39,9 +40,6 @@ export service Grok {
 }
 
 export const DEFAULT_BASE_URL = "https://api.x.ai/v1"
-
-const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504])
-const MAX_RETRIES = 2
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -125,14 +123,6 @@ function errorMessageFromBody(text: string, status: number): string {
   return trimmed.slice(0, 500)
 }
 
-function retryDelayMillis(attempt: number, retryAfter: string | undefined): number {
-  if (retryAfter !== undefined && retryAfter.trim() !== "") {
-    const seconds = Number(retryAfter)
-    if (Number.isFinite(seconds) && seconds >= 0) return Math.min(5000, Math.round(seconds * 1000))
-  }
-  return 250 * 2 ** attempt
-}
-
 // The request body for `POST /v1/responses`.
 export function requestBody(request: GrokRequest): Record<string, unknown> {
   const tools: Array<Record<string, unknown>> = []
@@ -190,14 +180,10 @@ effect function callResponsesOnce(
   const response = try client.execute(HttpClientRequest.bearerToken(withBody, key))
   if (response.status < 200 || response.status >= 300) {
     const raw = try Effect.orElseSucceed(response.text, () => "")
-    const retryAfter = response.headers["retry-after"]
-    throw {
-      error: new GrokError({
-        reason: redactSecret(errorMessageFromBody(raw, response.status), key),
-        status: response.status,
-      }),
-      retryAfter: typeof retryAfter === "string" ? retryAfter : undefined,
-    }
+    throw new GrokError({
+      reason: redactSecret(errorMessageFromBody(raw, response.status), key),
+      status: response.status,
+    })
   }
   const body = try response.json
   const refusal = refusalText(body)
@@ -231,28 +217,12 @@ effect function callResponses(
   }
   const normalizedBase = normalizeBaseUrl(baseUrl)
   const resolvedBase = normalizedBase === "" ? DEFAULT_BASE_URL : normalizedBase
-  let attempt = 0
-  while (true) {
-    const outcome = try exit(callResponsesOnce(client, resolvedBase, key, request))
-    if (Exit.isSuccess(outcome)) return outcome.value
-    if (Cause.hasInterruptsOnly(outcome.cause)) return try Effect.failCause(outcome.cause)
-    const failure = Cause.squash(outcome.cause)
-    if (
-      isRecord(failure)
-      && failure["error"] instanceof GrokError
-    ) {
-      const grokError = failure["error"]
-      const retryAfter = typeof failure["retryAfter"] === "string" ? failure["retryAfter"] : undefined
-      if (grokError.status !== undefined && RETRYABLE_STATUSES.has(grokError.status) && attempt < MAX_RETRIES) {
-        try sleep(Duration.millis(retryDelayMillis(attempt, retryAfter)))
-        attempt += 1
-        continue
-      }
-      throw grokError
-    }
-    if (failure instanceof GrokError) throw failure
-    throw new GrokError({ reason: describeFailure(failure, key) })
-  }
+  const outcome = try exit(callResponsesOnce(client, resolvedBase, key, request))
+  if (Exit.isSuccess(outcome)) return outcome.value
+  if (Cause.hasInterruptsOnly(outcome.cause)) return try Effect.failCause(outcome.cause)
+  const failure = Cause.squash(outcome.cause)
+  if (failure instanceof GrokError) throw failure
+  throw new GrokError({ reason: describeFailure(failure, key) })
 }
 
 // Reads `XAI_API_KEY` (and optionally `XAI_BASE_URL`) on first use and talks
@@ -261,7 +231,7 @@ effect function callResponses(
 export const GrokLive = Layer.effect(
   Grok,
   effect {
-    const client = try HttpClient.HttpClient
+    const client = withRetries(try HttpClient.HttpClient, RETRY_READS)
     return {
       effect complete(request) {
         const apiKey = Config.Redacted("XAI_API_KEY") catch effect () => {

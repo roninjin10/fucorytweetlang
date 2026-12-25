@@ -4,6 +4,7 @@
 // layer uses an OAuth 2.0 user token from `X_ACCESS_TOKEN`; the dry-run layer
 // prints what it would post; the recording layer captures posts for tests.
 
+import { RETRY_WRITES, withRetries } from "./Http.vibe"
 import type { Posted } from "./Model.vibe"
 
 export error PostError {
@@ -20,9 +21,6 @@ export service Poster {
 }
 
 export const X_API = "https://api.x.com/2"
-
-const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504])
-const MAX_RETRIES = 2
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -66,14 +64,6 @@ export function xErrorMessage(text: string, status: number): string {
   return trimmed.slice(0, 500)
 }
 
-function retryDelayMillis(attempt: number, retryAfter: string | undefined): number {
-  if (retryAfter !== undefined && retryAfter.trim() !== "") {
-    const seconds = Number(retryAfter)
-    if (Number.isFinite(seconds) && seconds >= 0) return Math.min(5000, Math.round(seconds * 1000))
-  }
-  return 250 * 2 ** attempt
-}
-
 function redactSecret(text: string, secret: string): string {
   return secret === "" ? text : text.split(secret).join("[REDACTED]")
 }
@@ -97,14 +87,10 @@ effect function createPostOnce(client: HttpClient.HttpClient, token: string, tex
   const response = try client.execute(HttpClientRequest.bearerToken(request, token))
   if (response.status < 200 || response.status >= 300) {
     const raw = try Effect.orElseSucceed(response.text, () => "")
-    const retryAfter = response.headers["retry-after"]
-    throw {
-      error: new PostError({
-        reason: redactSecret(xErrorMessage(raw, response.status), token),
-        status: response.status,
-      }),
-      retryAfter: typeof retryAfter === "string" ? retryAfter : undefined,
-    }
+    throw new PostError({
+      reason: redactSecret(xErrorMessage(raw, response.status), token),
+      status: response.status,
+    })
   }
   const json = try response.json
   const id = createdId(json)
@@ -113,25 +99,12 @@ effect function createPostOnce(client: HttpClient.HttpClient, token: string, tex
 }
 
 effect function createPost(client: HttpClient.HttpClient, token: string, text: string, replyTo: string | undefined) {
-  let attempt = 0
-  while (true) {
-    const outcome = try exit(createPostOnce(client, token, text, replyTo))
-    if (Exit.isSuccess(outcome)) return outcome.value
-    if (Cause.hasInterruptsOnly(outcome.cause)) return try Effect.failCause(outcome.cause)
-    const failure = Cause.squash(outcome.cause)
-    if (isRecord(failure) && failure["error"] instanceof PostError) {
-      const postError = failure["error"]
-      const retryAfter = typeof failure["retryAfter"] === "string" ? failure["retryAfter"] : undefined
-      if (postError.status !== undefined && RETRYABLE_STATUSES.has(postError.status) && attempt < MAX_RETRIES) {
-        try sleep(Duration.millis(retryDelayMillis(attempt, retryAfter)))
-        attempt += 1
-        continue
-      }
-      throw postError
-    }
-    if (failure instanceof PostError) throw failure
-    throw new PostError({ reason: describeFailure(failure, token) })
-  }
+  const outcome = try exit(createPostOnce(client, token, text, replyTo))
+  if (Exit.isSuccess(outcome)) return outcome.value
+  if (Cause.hasInterruptsOnly(outcome.cause)) return try Effect.failCause(outcome.cause)
+  const failure = Cause.squash(outcome.cause)
+  if (failure instanceof PostError) throw failure
+  throw new PostError({ reason: describeFailure(failure, token) })
 }
 
 // Posts with the user token in `X_ACCESS_TOKEN`. `X_HANDLE` is only used to
@@ -139,7 +112,7 @@ effect function createPost(client: HttpClient.HttpClient, token: string, text: s
 export const XLive = Layer.effect(
   Poster,
   effect {
-    const client = try HttpClient.HttpClient
+    const client = withRetries(try HttpClient.HttpClient, RETRY_WRITES)
     return {
       effect post(posts) {
         if (posts.length === 0) throw new PostError({ reason: "Cannot post an empty list of posts." })

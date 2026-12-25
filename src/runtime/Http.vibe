@@ -1,0 +1,28 @@
+// The retry policy shared by the xAI and X clients. Internal: `index.vibe`
+// does not export it.
+
+const MAX_RETRIES = 2
+
+// Statuses that are safe to retry when repeating the request changes nothing.
+export const RETRY_READS: ReadonlySet<number> = new Set([429, 502, 503, 504])
+
+// A 5xx can arrive after the server has acted on the request, so repeating a
+// write could apply it twice. A 429 means the request was turned away.
+export const RETRY_WRITES: ReadonlySet<number> = new Set([429])
+
+// Retries responses whose status is in `statuses`, backing off exponentially
+// and never sooner than `Retry-After` asks. When the server asks for more than
+// five seconds, the response is returned at once instead. Transport errors are
+// not retried.
+export function withRetries(client: HttpClient.HttpClient, statuses: ReadonlySet<number>): HttpClient.HttpClient {
+  return HttpClient.retryTransient(client, {
+    retryOn: "response-only",
+    times: MAX_RETRIES,
+    schedule: Schedule.exponential("250 millis").pipe(
+      Schedule.while(({ input }: Schedule.InputMetadata<HttpClientResponse.HttpClientResponse>) =>
+        statuses.has(input.status)
+      ),
+      Schedule.while(HttpClient.retryAfterAtMost("5 seconds")),
+    ),
+  })
+}

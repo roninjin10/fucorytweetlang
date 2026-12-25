@@ -305,13 +305,24 @@ effect function updateDraft(id: string, change: (draft: DraftRecord) => DraftRec
   return updated
 }
 
+// The queue entry that will still publish this draft, if there is one.
+effect function pendingEntry(draft: DraftRecord) {
+  if (draft.scheduledId === undefined) return undefined
+  const posts = try (try ScheduleStore).all()
+  return posts.find((post) => post.id === draft.scheduledId && post.status === "pending")
+}
+
 // Replaces a draft's text by hand and re-lints it; the scorecard is dropped
-// because it no longer describes the text.
+// because it no longer describes the text. A queued draft is refused because
+// the queue holds its own copy of the text.
 effect function editDraft(id: string, posts: ReadonlyArray<string>) {
   if (posts.length === 0 || posts.every((post) => post.trim() === "")) {
     throw new DeckError({ status: 400, reason: "A draft needs at least one non-empty post." })
   }
   const draft = try draftById(id)
+  if ((try pendingEntry(draft)) !== undefined) {
+    throw new DeckError({ status: 409, reason: "This draft is scheduled. Cancel its schedule before editing it." })
+  }
   const workspace = try (try WorkspaceStore).load()
   const best = draft.result.best
   if (best === undefined) throw new DeckError({ status: 409, reason: "This draft has no text to edit." })
@@ -476,6 +487,13 @@ effect function cancelScheduled(id: string) {
   throw new DeckError({ status: 409, reason: `Scheduled post ${id} is currently being published.` })
 }
 
+// Cancels the queue entry first, so a discarded draft is not left queued.
+effect function discardDraft(id: string) {
+  const pending = try pendingEntry(try draftById(id))
+  if (pending !== undefined) try cancelScheduled(pending.id)
+  return try updateDraft(id, (current) => ({ ...current, status: "discarded" }))
+}
+
 effect function pathId() {
   const params = try HttpRouter.schemaPathParams(IdParams)
   return params.id
@@ -603,7 +621,7 @@ export const Routes = Layer.mergeAll(
     "/api/drafts/:id/discard",
     reply(effect {
       const id = try pathId()
-      return try updateDraft(id, (current) => ({ ...current, status: "discarded" }))
+      return try discardDraft(id)
     }),
   ),
   HttpRouter.add(
