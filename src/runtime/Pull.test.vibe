@@ -87,3 +87,33 @@ it.effect("paginates user tweets up to limit and redacts X_ACCESS_TOKEN on failu
     })
   }
 })
+
+it.effect("stops when X repeats a pagination token", effect () => {
+  const meBody = try Effect.try(() => JSON.stringify({ data: { id: "42", username: "fucory" } }))
+  const pageBody = try Effect.try(() =>
+    JSON.stringify({
+      data: [
+        { id: "1", text: "first post", created_at: "2026-12-01T00:00:00.000Z", public_metrics: { like_count: 10 } },
+      ],
+      meta: { next_token: "same-page" },
+    })
+  )
+  let tweetRequests = 0
+  const client = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) => {
+      if (request.url.endsWith("/users/me")) return Effect.succeed(jsonResponse(request, meBody))
+      tweetRequests += 1
+      return Effect.succeed(jsonResponse(request, pageBody))
+    }),
+  )
+  const config = ConfigProvider.layer(ConfigProvider.fromUnknown({ X_ACCESS_TOKEN: "test-token" }))
+
+  provide Layer.mergeAll(client, config) {
+    const pulled = try pullOwnPosts(10)
+    try Effect.try(() => {
+      assert.deepStrictEqual(pulled.posts.map((post) => post.id), ["1"])
+      assert.strictEqual(tweetRequests, 2)
+    })
+  }
+})
