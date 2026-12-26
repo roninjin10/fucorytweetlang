@@ -412,7 +412,9 @@ effect function postDraftNow(id: string) {
         }
       }
       const runPost = effect {
-        const outcome = try exit((try Poster).post(best.draft.posts))
+        const poster = try Poster
+        if (poster.dryRun === true) return { ...try poster.post(best.draft.posts), dryRun: true }
+        const outcome = try exit(poster.post(best.draft.posts))
         if (Exit.isSuccess(outcome)) {
           const posted = outcome.value
           if (claimed !== undefined) {

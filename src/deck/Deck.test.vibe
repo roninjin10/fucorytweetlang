@@ -3,7 +3,7 @@ import { scripted } from "../runtime/Grok.vibe"
 import type { Scorecard } from "../runtime/Model.vibe"
 import { memoryStore } from "../runtime/Store.vibe"
 import { memoryCorpus, memoryWorkspace } from "../runtime/Workspace.vibe"
-import { Poster, PostError, recording } from "../runtime/X.vibe"
+import { DryRunPoster, Poster, PostError, recording } from "../runtime/X.vibe"
 import { app, DEFAULT_MAX_BODY_BYTES } from "./Deck.vibe"
 
 const card = (overall: number): Scorecard => ({
@@ -596,6 +596,33 @@ it.live("refuses to discard a scheduled draft while it is being published", () =
         assert.strictEqual(workspace.drafts[0]?.status, "scheduled")
         const schedule = state.json["schedule"] as ReadonlyArray<{ status: string }>
         assert.strictEqual(schedule[0]?.status, "posted")
+      })
+    }
+  }))
+
+it.live("previews a draft before and after scheduling without consuming either", () =>
+  scoped(effect {
+    const grok = scripted([drafts, card(4), drafts.candidates[0], card(5)])
+    provide Layer.mergeAll(grok.layer, memoryStore, memoryWorkspace, memoryCorpus, DryRunPoster, FetchHttpClient.layer) {
+      const handler = try HttpRouter.toHttpEffect(app("<html>deck</html>"))
+      const thought = try call(handler, "POST", "/api/thoughts", {
+        text: "my friend joked that a DSL wrote this tweet",
+      })
+      const draft = try call(handler, "POST", "/api/compose", { thoughtId: thought.json["id"] })
+      const url = `/api/drafts/${String(draft.json["id"])}`
+      const first = try call(handler, "POST", `${url}/post`)
+      const added = try call(handler, "POST", `${url}/schedule`, { at: "2020-01-01T00:00:00Z" })
+      const second = try call(handler, "POST", `${url}/post`)
+      const due = try call(handler, "POST", "/api/publish-due")
+      const state = try call(handler, "GET", "/api/state")
+      try Effect.try(() => {
+        assert.strictEqual(first.json["dryRun"], true)
+        assert.strictEqual(added.status, 200)
+        assert.strictEqual(second.json["dryRun"], true)
+        assert.deepStrictEqual(due.json["outcomes"], [{ id: added.json["id"], status: "previewed", urls: [] }])
+        const workspace = state.json["workspace"] as { drafts: ReadonlyArray<{ status: string }> }
+        assert.strictEqual(workspace.drafts[0]?.status, "scheduled")
+        assert.deepStrictEqual(state.json["schedule"], [added.json])
       })
     }
   }))

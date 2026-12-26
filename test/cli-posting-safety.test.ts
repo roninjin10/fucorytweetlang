@@ -121,8 +121,30 @@ describe("the command line only posts with --live", { timeout: 60_000 }, () => {
       const result = cli([...command, ...flags])
       expect(result.status, result.stderr).toBe(0)
       expect(result.stdout).toContain(`[dry-run] post:\n${first}`)
+      expect(result.stdout).not.toMatch(/^posted /m)
+      expect(queue()).toMatchObject([{ status: "pending", postedIds: [] }])
     }
     expect(requests()).toEqual([])
+  })
+
+  it("previews a due thread twice without rewriting its queue and later publishes exactly once", () => {
+    const file = "custom.json"
+    add(past, [first, second], ["--store", file])
+    add(future, [second], ["--store", file])
+    const env = { FUCORY_STORE: file }
+    const original = readFileSync(join(directory, file), "utf8")
+    for (const flag of [[], ["--dry-run"]]) {
+      const preview = cli(["publish-due", ...flag], env)
+      expect(preview.status, preview.stderr).toBe(0)
+      expect(readFileSync(join(directory, file), "utf8")).toBe(original)
+      expect(preview.stdout).toContain("previewed " + queue(file)[0]!.id)
+      expect(preview.stdout).toContain("[dry-run] post 2/2")
+    }
+    expect(requests()).toEqual([])
+    expect(cli(["publish-due", "--live"], env).status).toBe(0)
+    expect(cli(["publish-due", "--live"], env).stdout).toContain("nothing due")
+    expect(requests()).toEqual([tweet(first), tweet(second, "101")])
+    expect(queue(file)).toMatchObject([{ status: "posted", postedIds: ["101", "102"] }, { status: "pending" }])
   })
 
   it("post --live sends the thread as a chain of self-replies", () => {
@@ -282,5 +304,64 @@ describe("the queue survives between commands", { timeout: 60_000 }, () => {
     }
     expect(requests()).toEqual([tweet(first), tweet(second)])
     expect(queue().map((post) => post.status)).toEqual(["posted", "posted"])
+  })
+})
+
+describe("queue previews", { timeout: 60_000 }, () => {
+  it("previews without posting credentials", () => {
+    add(past, [first])
+    const result = cli(["publish-due"], { X_ACCESS_TOKEN: "" })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain(first)
+    expect(queue()[0]?.status).toBe("pending")
+    expect(requests()).toEqual([])
+  })
+
+  it("can cancel a previewed post before the next cron tick", () => {
+    add(past, [first])
+    expect(cli(["publish-due"]).status).toBe(0)
+    expect(cli(["schedule", "cancel", queue()[0]!.id]).status).toBe(0)
+    expect(cli(["publish-due", "--live"]).stdout).toContain("nothing due")
+    expect(queue()[0]?.status).toBe("cancelled")
+    expect(requests()).toEqual([])
+  })
+
+  it("does not re-preview the successful prefix of a failed thread", () => {
+    add(past, [first, second])
+    expect(cli(["publish-due", "--live"], { FAKE_X_REJECT: "2" }).status).toBe(1)
+    const before = queue()
+    expect(cli(["publish-due"]).stdout).toContain("nothing due")
+    expect(queue()).toEqual(before)
+    expect(requests()).toHaveLength(2)
+  })
+
+  it("previews a backlog oldest first without reordering the file", () => {
+    add("2021-01-01T00:00:00Z", [second])
+    add(past, [first])
+    const before = queue()
+    const preview = cli(["publish-due"])
+    expect(preview.stdout).toContain(first)
+    expect(preview.stdout.indexOf(first)).toBeLessThan(preview.stdout.indexOf(second))
+    expect(queue()).toEqual(before)
+    expect(requests()).toEqual([])
+  })
+
+  it("keeps due posts pending across multiple preview daemon ticks", async () => {
+    add(past, [first])
+    const before = queue()
+    const daemon = spawn(process.execPath, nodeArgs(["daemon", "--every", "0.1"]), {
+      cwd: directory, env: childEnv(), stdio: ["ignore", "pipe", "inherit"],
+    })
+    const closed = new Promise((resolve) => daemon.once("close", resolve))
+    let output = ""
+    daemon.stdout.setEncoding("utf8").on("data", (text) => (output += text))
+    try {
+      await expect.poll(() => output.match(/^previewed /gm)?.length ?? 0, { timeout: 20_000 }).toBeGreaterThanOrEqual(2)
+    } finally {
+      daemon.kill("SIGKILL")
+      await closed
+    }
+    expect(queue()).toEqual(before)
+    expect(requests()).toEqual([])
   })
 })

@@ -281,7 +281,7 @@ function renderDrafts() {
     card.querySelector(".cancelEdit").onclick = () => { showEditor(false); edit.focus(); };
     card.querySelector(".saveEdit").onclick = (e) => busy(e.target, async () => { const posts = card.querySelector(".editText").value.split(/\n\s*---\s*\n/).map((p) => p.trim()).filter(Boolean); if (posts.length === 0) throw new Error("enter at least one post"); await api("PUT", `/api/drafts/${encodeURIComponent(draft.id)}/text`, { posts }); await refresh(); });
     card.querySelector(".schedule").onclick = (e) => busy(e.target, async () => { const at = card.querySelector(".at").value.trim(); if (!at) throw new Error("when? e.g. 2026-12-02 09:00 America/Los_Angeles"); await api("POST", `/api/drafts/${encodeURIComponent(draft.id)}/schedule`, { at }); await refresh(); toast("scheduled"); });
-    card.querySelector(".postNow").onclick = (e) => busy(e.target, async () => { if (!confirm("Post this now? (dry run unless the deck was started with --live)")) return; const posted = await api("POST", `/api/drafts/${encodeURIComponent(draft.id)}/post`); await refresh(); toast(posted.urls && posted.urls.length ? posted.urls.join(" ") : "posted (dry run)"); });
+    card.querySelector(".postNow").onclick = (e) => busy(e.target, async () => { if (!confirm("Post this now? (dry run unless the deck was started with --live)")) return; const posted = await api("POST", `/api/drafts/${encodeURIComponent(draft.id)}/post`); await refresh(); toast(posted.dryRun ? "Preview only. Nothing was posted." : posted.urls?.join(" ") || "posted"); });
     card.querySelector(".discard").onclick = (e) => busy(e.target, async () => { await api("POST", `/api/drafts/${encodeURIComponent(draft.id)}/discard`); await refresh(); });
     list.appendChild(card);
   }

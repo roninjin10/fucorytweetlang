@@ -28,7 +28,7 @@ const listen = async (server: ReturnType<typeof createServer>) => {
   return (server.address() as AddressInfo).port
 }
 
-export const openProject = async (posts: ReadonlyArray<string>) => {
+export const openProject = async (posts: ReadonlyArray<string>, store?: string) => {
   const remote = {
     modelDown: false,
     prompts: [] as Array<string>,
@@ -77,6 +77,7 @@ export const openProject = async (posts: ReadonlyArray<string>) => {
   const start = (args: ReadonlyArray<string>) => {
     // A fresh environment: a real key or token must not reach these processes.
     const env = {
+      ...(store === undefined ? {} : { FUCORY_STORE: store }),
       PATH: process.env["PATH"] ?? "",
       NODE_OPTIONS: "--import ./preload.mjs",
       E2E_GATEWAY: url,

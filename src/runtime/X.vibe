@@ -17,6 +17,8 @@ export error PostError {
 }
 
 export service Poster {
+  // Previews can print output but must never settle a draft or a queue item.
+  readonly dryRun?: boolean
   post(posts: ReadonlyArray<string>): Posted!PostError
 }
 
@@ -159,6 +161,7 @@ export const XLive = Layer.effect(
 
 // Prints instead of posting.
 export const DryRunPoster = Layer.succeed(Poster, {
+  dryRun: true,
   effect post(posts) {
     if (posts.length === 0) throw new PostError({ reason: "Cannot post an empty list of posts." })
     for (const [index, text] of posts.entries()) {

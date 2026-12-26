@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest"
 import type { ScheduledPost } from "./Model.vibe"
 import { publishDue } from "./Publish.vibe"
 import { enqueue, memoryStore, ScheduleStore } from "./Store.vibe"
-import { Poster, PostError } from "./X.vibe"
+import { DryRunPoster, Poster, PostError } from "./X.vibe"
 
 const scheduled = (
   id: string,
@@ -57,3 +57,109 @@ it.effect("publishes due posts oldest first, skips future/done, and records part
     })
   }
 })
+
+it.effect("releases the claim after preview and leaves the stored post intact", effect () => {
+  provide Layer.mergeAll(memoryStore, DryRunPoster) {
+    const post = scheduled("preview", "1970-01-01T00:00:00.000Z", "hello")
+    try enqueue(post)
+    const first = try publishDue()
+    const second = try publishDue()
+    const stored = try (try ScheduleStore).all()
+    try Effect.try(() => {
+      assert.deepStrictEqual(stored, [post])
+      assert.deepStrictEqual(first.outcomes, [{ id: post.id, status: "previewed", urls: [] }])
+      assert.deepStrictEqual(second.outcomes, first.outcomes)
+    })
+  }
+})
+
+for (const status of ["failed", "posted", "cancelled"] as const) {
+  it.effect(`never previews a ${status} entry`, effect () => {
+    provide Layer.mergeAll(memoryStore, DryRunPoster) {
+      const post = scheduled("settled", "1970-01-01T00:00:00.000Z", "old", status)
+      const store = try ScheduleStore
+      try store.save([post])
+      const report = try publishDue()
+      const saved = try store.all()
+      try Effect.try(() => {
+        assert.deepStrictEqual(report.outcomes, [])
+        assert.deepStrictEqual(saved, [post])
+      })
+    }
+  })
+}
+
+it.effect("previews only after the future post reaches its exact due instant", effect () => {
+  provide Layer.mergeAll(memoryStore, DryRunPoster) {
+    try enqueue(scheduled("later", "1970-01-01T00:00:00.001Z", "later"))
+    const before = try publishDue()
+    try TestClock.setTime(1)
+    const at = try publishDue()
+    try Effect.try(() => {
+      assert.deepStrictEqual(before.outcomes, [])
+      assert.strictEqual(at.outcomes[0]?.status, "previewed")
+    })
+  }
+})
+
+it.effect("a preview cannot release a concurrent publisher's claim", effect () => {
+  provide Layer.mergeAll(memoryStore, DryRunPoster) {
+    const store = try ScheduleStore
+    const post = scheduled("busy", "1970-01-01T00:00:00.000Z", "busy")
+    try enqueue(post)
+    const held = try store.tryClaim(post.id)
+    const result = try publishDue()
+    const stolen = try store.tryClaim(post.id)
+    try store.releaseClaim(post.id)
+    try Effect.try(() => {
+      assert.deepStrictEqual(held, post)
+      assert.deepStrictEqual(result.outcomes, [])
+      assert.strictEqual(stolen, undefined)
+    })
+  }
+})
+
+it.effect("a preview error leaves even partial delivery metadata untouched", effect () => {
+  const preview = Layer.succeed(Poster, {
+    dryRun: true,
+    effect post() {
+      throw new PostError({ reason: "preview unavailable", postedIds: ["synthetic"] })
+    },
+  })
+  provide Layer.mergeAll(memoryStore, preview) {
+    const post = scheduled("p", "1970-01-01T00:00:00.000Z", "preview")
+    const store = try ScheduleStore
+    try enqueue(post)
+    const result = try publishDue()
+    const saved = try store.all()
+    const claim = try store.tryClaim(post.id)
+    try store.releaseClaim(post.id)
+    try Effect.try(() => {
+      assert.strictEqual(result.outcomes[0]?.status, "failed")
+      assert.ok(result.outcomes[0]?.error?.includes("preview unavailable"))
+      assert.deepStrictEqual(saved, [post])
+      assert.deepStrictEqual(claim, post)
+    })
+  }
+})
+
+for (const dryRun of [true, false, undefined]) {
+  it.effect(`uses poster mode ${String(dryRun)} even when delivery IDs look synthetic`, effect () => {
+    const layer = Layer.succeed(Poster, {
+      ...(dryRun === undefined ? {} : { dryRun }),
+      effect post() {
+        return { ids: ["dry-run-1"], urls: [] }
+      },
+    })
+    provide Layer.mergeAll(memoryStore, layer) {
+      try enqueue(scheduled("mode", "1970-01-01T00:00:00.000Z", "mode"))
+      const result = try publishDue()
+      const saved = try (try ScheduleStore).all()
+      try Effect.try(() => {
+        assert.strictEqual(result.outcomes[0]?.status, dryRun === true ? "previewed" : "posted")
+        assert.strictEqual(saved[0]?.status, dryRun === true ? "pending" : "posted")
+        assert.deepStrictEqual(saved[0]?.postedIds, dryRun === true ? [] : ["dry-run-1"])
+      })
+    }
+  })
+}

@@ -152,7 +152,7 @@ effect function compileCommand(parsed: Parsed) {
   return out
 }
 
-effect function runCommand(parsed: Parsed) {
+effect function runCommand(parsed: Parsed, store: string | undefined) {
   const input = parsed.positionals[0]
   if (input === undefined) throw new UsageError({ message: "run needs a .tweet file." })
   const fs = try FileSystem.FileSystem
@@ -165,7 +165,6 @@ effect function runCommand(parsed: Parsed) {
   const program = `${buildDirectory}/${name}.vibe`
   try fs.writeFileString(program, lowered.code)
   const only = try flagOptionalString(parsed, "only")
-  const store = try flagOptionalString(parsed, "store")
   const workspace = try flagOptionalString(parsed, "workspace")
   const corpus = try flagOptionalString(parsed, "corpus")
   const options = [
@@ -347,12 +346,12 @@ effect function publishDue() {
   }
   for (const outcome of report.outcomes) {
     try Console.log(
-      outcome.status === "posted"
-        ? `posted ${outcome.id}${outcome.urls.length === 0 ? "" : ` ${outcome.urls.join(" ")}`}`
+      outcome.status !== "failed"
+        ? `${outcome.status} ${outcome.id}${outcome.urls.length === 0 ? "" : ` ${outcome.urls.join(" ")}`}`
         : `failed ${outcome.id}: ${outcome.error ?? ""}`,
     )
   }
-  return report.outcomes.every((outcome) => outcome.status === "posted") ? 0 : 1
+  return report.outcomes.every((outcome) => outcome.status !== "failed") ? 0 : 1
 }
 
 effect function readArchiveSource(input: string) {
@@ -518,6 +517,7 @@ effect function postCommand(parsed: Parsed) {
   }
   const poster = try Poster
   const posted = try poster.post(posts)
+  if (poster.dryRun === true) return 0
   try Console.log(`posted ${posted.ids.join(", ")}${posted.urls.length === 0 ? "" : `\n${posted.urls.join("\n")}`}`)
   return 0
 }
@@ -530,7 +530,7 @@ effect function promptCommand() {
   return 0
 }
 
-effect function dispatch(parsed: Parsed) {
+effect function dispatch(parsed: Parsed, storePath: string | undefined) {
   if (flagBoolean(parsed, "help")) {
     try Console.log(USAGE)
     return 0
@@ -540,7 +540,7 @@ effect function dispatch(parsed: Parsed) {
       try compileCommand(parsed)
       return 0
     case "run":
-      return try runCommand(parsed)
+      return try runCommand(parsed, storePath)
     case "draft":
       return try draftCommand(parsed)
     case "lint":
@@ -588,7 +588,7 @@ effect function runCli(parsed: Parsed) {
     ...(corpusPath === undefined ? {} : { corpusPath }),
   })
   provide layer {
-    return try dispatch(parsed)
+    return try dispatch(parsed, storePath)
   }
 }
 

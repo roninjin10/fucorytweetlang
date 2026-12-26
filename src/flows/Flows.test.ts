@@ -5,7 +5,7 @@ import { scripted } from "../runtime/Grok.vibe"
 import type { ScheduledPost, Scorecard, TweetSpec } from "../runtime/Model.vibe"
 import { DEFAULT_RUBRIC, DEFAULT_VOICE } from "../runtime/Model.vibe"
 import { enqueue, fileStore, memoryStore, ScheduleStore } from "../runtime/Store.vibe"
-import { Poster, PostError, recording } from "../runtime/X.vibe"
+import { DryRunPoster, Poster, PostError, recording } from "../runtime/X.vibe"
 import { ComposeFlow, composeRuntime, FlowError, PublishDueFlow, publishDueRuntime, ScheduleFlow, scheduleRuntime } from "./Flows.ts"
 
 const spec: TweetSpec = {
@@ -181,4 +181,23 @@ it.live("PublishDueFlow preserves partial thread postedIds, avoids double-wrappi
       assert.ok(cancelledOutcome.failure.reason.includes("cancelled, not pending"))
       assert.ok(!cancelledOutcome.failure.reason.startsWith("FlowError:"))
     }
+  }))
+
+it.live("PublishDueFlow previews stored and detached posts without recording a delivery", () =>
+  Effect.gen(function*() {
+    const store = yield* Effect.provide(ScheduleStore, memoryStore)
+    const post: ScheduledPost = {
+      id: "queued", posts: ["preview"], spec: "Spec", status: "pending", postedIds: [],
+      createdAt: "2020-01-01T00:00:00.000Z", at: "2020-01-01T00:00:00.000Z"
+    }
+    yield* enqueue(post).pipe(Effect.provideService(ScheduleStore, store))
+    const services = Layer.mergeAll(scripted([]).layer, Layer.succeed(ScheduleStore, store), DryRunPoster)
+    const layer = publishDueRuntime.pipe(Layer.provideMerge(services))
+    const posts = [post, { ...post, id: "detached" }]
+    const results = yield* PublishDueFlow.execute({ posts }, { executionId: "preview" }).pipe(Effect.provide(layer))
+    assert.deepStrictEqual(results["queued"], post)
+    assert.deepStrictEqual(results["detached"], posts[1])
+    assert.deepStrictEqual(yield* store.all(), [post])
+    assert.deepStrictEqual(yield* store.tryClaim(post.id), post)
+    yield* store.releaseClaim(post.id)
   }))

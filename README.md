@@ -95,7 +95,7 @@ For posting: `X_ACCESS_TOKEN` (an OAuth 2.0 user token with `tweet.read tweet.wr
 
 **The deck.** `fucorytweetlang deck` serves a dashboard at `127.0.0.1:4040` (`--host` and `--port` to override; mutating routes reject cross-origin requests): TweetDeck columns for thoughts, drafts with scorecards and lint, the schedule, and your own posts by engagement, plus an agent panel where the voice, the settings (model, variants, format, search, rubric gates) and the three system prompt templates are editable. Change a prompt, hit regenerate, compare. Import the archive by picking the file in the browser. Nothing posts unless the deck was started with `--live`.
 
-**Scheduling.** X has no scheduling API, so fucorytweetlang keeps the queue in `.fucory/schedule.json` (override with `--store <path>` or `FUCORY_STORE`). `schedule add`, `schedule list`, `schedule cancel`, `publish-due` and `daemon` run it. Threads are chains of self-replies.
+**Scheduling.** X has no scheduling API, so fucorytweetlang keeps the queue in `.fucory/schedule.json` (override with `--store <path>` or `FUCORY_STORE`). `schedule add`, `schedule list`, `schedule cancel`, `publish-due` and `daemon` run it. Threads are chains of self-replies. Without `--live`, the CLI and deck preview due posts and leave them pending. A preview daemon prints them again on each poll.
 
 **Smithers flows.** `ComposeFlow`, `ScheduleFlow` and `PublishDueFlow` in [src/flows/Flows.ts](src/flows/Flows.ts) wrap the runtime as journaled actions on a Smithers engine, so a run is resumable and every step is cached by payload. Import them from `fucorytweetlang/flows`.
 

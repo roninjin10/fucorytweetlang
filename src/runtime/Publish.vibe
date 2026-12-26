@@ -7,7 +7,7 @@ import { Poster, PostError } from "./X.vibe"
 
 export schema PublishOutcome {
   id: string
-  status: "posted" | "failed"
+  status: "posted" | "previewed" | "failed"
   urls: ReadonlyArray<string>
   error?: string
 }
@@ -27,6 +27,9 @@ effect function publishOne(post: ScheduledPost) {
       const outcome = try exit(poster.post(claimed.posts))
       const handled = match (outcome) {
         when Exit.Success(let posted): effect {
+          if (poster.dryRun === true) {
+            return { id: claimed.id, status: "previewed", urls: [] } satisfies PublishOutcome
+          }
           try update({ ...claimed, status: "posted", postedIds: posted.ids })
           return { id: claimed.id, status: "posted", urls: posted.urls } satisfies PublishOutcome
         };
@@ -37,7 +40,9 @@ effect function publishOne(post: ScheduledPost) {
             ? squashed.postedIds
             : claimed.postedIds
           const reason = Cause.pretty(cause)
-          try update({ ...claimed, status: "failed", postedIds: partialIds, error: reason })
+          if (poster.dryRun !== true) {
+            try update({ ...claimed, status: "failed", postedIds: partialIds, error: reason })
+          }
           return { id: claimed.id, status: "failed", urls: [], error: reason } satisfies PublishOutcome
         };
       }

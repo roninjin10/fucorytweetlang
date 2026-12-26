@@ -77,3 +77,25 @@ it("schedules a .tweet thread and finishes it without reposting after X breaks i
   expect(remote.sent).toEqual([{ text: SECOND }, { text: THIRD, reply: { in_reply_to_tweet_id: "x-2" } }])
   expect(queue()).toMatchObject([{ status: "failed" }, { status: "posted", postedIds: ["x-2", "x-3"] }])
 })
+
+it.each([
+  ["environment", "queues/team schedule.json", undefined, "queues/team schedule.json"],
+  ["explicit flag", "env.json", "flag.json", "flag.json"],
+  ["empty environment", "", undefined, ".fucory/schedule.json"],
+] as const)("run --schedule and publish-due agree on the %s store", { timeout: 60_000 }, async (_, env, flag, file) => {
+  const posts = [FIRST, SECOND, THIRD]
+  const { dir, remote, cli, close } = await openProject(posts, env)
+  onTestFinished(close)
+  const args = flag === undefined ? [] : ["--store", flag]
+  writeFileSync(join(dir, "cache.tweet"), PROGRAM)
+  await cli(0, "run", "cache.tweet", "--schedule", ...args)
+  const saved = join(dir, file)
+  expect(existsSync(saved)).toBe(true)
+  const original = readFileSync(saved, "utf8")
+  expect(JSON.parse(original)).toMatchObject([{ posts, status: "pending" }])
+  expect(await cli(0, "publish-due", ...args)).toContain("previewed ")
+  expect(readFileSync(saved, "utf8")).toBe(original)
+  expect(remote.sent).toEqual([])
+  if (env) expect(existsSync(join(dir, ".fucory", "schedule.json"))).toBe(false)
+  if (flag) expect(existsSync(join(dir, env))).toBe(false)
+})

@@ -139,7 +139,7 @@ fucorytweetlang prompt                                       # prints this file
 
 `run` composes every `tweet` and `thread` the file exports and prints each result. With `--schedule` it also enqueues every `schedule` whose tweet passed the gate. The queue lives in `.fucory/schedule.json` (`--store <path>` or `FUCORY_STORE` to move it). `publish-due` posts everything whose instant has passed; run it from cron, launchd, a Claude Code routine, or keep `daemon` running. Several posts given to `schedule add` or `post` become a thread of self-replies. The deck binds `127.0.0.1` by default and rejects cross-origin mutating requests.
 
-Without `--live`, posting prints `[dry-run]` and nothing leaves the machine. Always do a dry run first and show the person the text before adding `--live`.
+Without `--live`, posting prints `[dry-run]` and leaves drafts and queue entries unchanged. Due posts stay pending for the next live run. Always do a dry run first and show the person the text before adding `--live`.
 
 ## How to work
 

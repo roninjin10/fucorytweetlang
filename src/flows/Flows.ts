@@ -19,7 +19,7 @@ import { enqueue, nextId, ScheduleStore, update } from "../runtime/Store.vibe"
 import { Poster, PostError } from "../runtime/X.vibe"
 
 /** Bumped whenever an implementation changes behaviour, so cached steps are not reused across versions. */
-export const IMPLEMENTATION_VERSION = "1"
+export const IMPLEMENTATION_VERSION = "2"
 
 export class FlowError extends Schema.TaggedError<FlowError, { readonly brand: unique symbol }>()("FlowError", {
   stage: Schema.String,
@@ -157,10 +157,12 @@ export const implementations = Layer.mergeAll(
           const poster = yield* Poster
           const outcome = yield* Effect.result(poster.post(claimed.posts))
           if (outcome._tag === "Success") {
+            if (poster.dryRun === true) return claimed
             const posted: Posted = outcome.success
             return yield* update({ ...claimed, status: "posted", postedIds: posted.ids })
           }
           const failure = outcome.failure
+          if (poster.dryRun === true) return yield* new FlowError({ stage: "publish", reason: describe(failure) })
           const partialIds = failure instanceof PostError && failure.postedIds !== undefined
             ? failure.postedIds
             : claimed.postedIds
