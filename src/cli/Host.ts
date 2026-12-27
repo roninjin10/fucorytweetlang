@@ -22,6 +22,15 @@ export class SpawnError extends Error {
  */
 export const packageRoot = (): string => join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 
+/** Path of the current Node installation. @throws {never} */
+export const nodeBinary = (): string => process.execPath
+
+/** Resolve a runtime dependency even when the package manager hoisted it.
+ * @throws {Error} if the dependency is missing.
+ */
+export const dependencyRoot = (name: string): string =>
+  dirname(createRequire(import.meta.url).resolve(name + "/package.json"))
+
 /**
  * Absolute path of the `vibe` compiler binary this package depends on.
  *

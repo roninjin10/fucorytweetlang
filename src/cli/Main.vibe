@@ -32,7 +32,7 @@ import {
   parseArgs,
   type Parsed,
 } from "./Args.vibe"
-import { argv, exitWith, packageRoot, runInherited, vibeBinary } from "./Host.ts"
+import { argv, dependencyRoot, exitWith, nodeBinary, packageRoot, runInherited, vibeBinary } from "./Host.ts"
 
 export error UsageError {
   message: string
@@ -89,12 +89,20 @@ Store: ${DEFAULT_STORE_PATH} (override with --store <path> or FUCORY_STORE; also
 const BUILD_TSCONFIG = `{
   "compilerOptions": {
     "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "rewriteRelativeImportExtensions": true,
+    "outDir": "out",
+    "rootDir": "/",
+    "paths": {
+      "fucorytweetlang": ["./node_modules/fucorytweetlang/dist/index.d.ts"],
+      "effect": ["./node_modules/effect/dist/index.d.ts"],
+      "effect/*": ["./node_modules/effect/dist/*"]
+    },
     "strict": true,
     "skipLibCheck": true,
     "allowArbitraryExtensions": true,
-    "noEmit": true,
+    "noEmitOnError": true,
     "types": []
   },
   "include": ["./*.vibe"],
@@ -140,7 +148,7 @@ effect function compileCommand(parsed: Parsed) {
   const source = try fs.readFileString(input)
   const runtime = try flagOptionalString(parsed, "runtime")
   const lowered = try lower(source, runtime === undefined ? {} : { runtime })
-  const out = flagString(parsed, "out") ?? `.fucory/build/${baseName(input)}.vibe`
+  const out = (try flagOptionalString(parsed, "out")) ?? `.fucory/build/${baseName(input)}.vibe`
   const directory = path.dirname(out)
   try fs.makeDirectory(directory, { recursive: true })
   try fs.writeFileString(out, lowered.code)
@@ -157,11 +165,28 @@ effect function runCommand(parsed: Parsed, store: string | undefined) {
   if (input === undefined) throw new UsageError({ message: "run needs a .tweet file." })
   const fs = try FileSystem.FileSystem
   const source = try fs.readFileString(input)
-  const runtime = (try flagOptionalString(parsed, "runtime")) ?? "fucorytweetlang"
-  const lowered = try lower(source, { runtime })
+  const path = try Path.Path
+  const requested = (try flagOptionalString(parsed, "runtime")) ?? "fucorytweetlang"
   const name = baseName(input)
-  const buildDirectory = ".fucory/build"
-  try fs.makeDirectory(buildDirectory, { recursive: true })
+  const base = ".fucory/build"
+  try fs.makeDirectory(base, { recursive: true })
+  // Each run owns its dependencies and output, even for identical file names.
+  const buildDirectory = try fs.makeTempDirectoryScoped({ directory: path.resolve(base), prefix: "run-" })
+  const relative = (from: string, specifier: string) =>
+    "./" + path.relative(buildDirectory, path.resolve(from, specifier)).replaceAll("\\", "/")
+  const runtime = /^\.\.?\//.test(requested) ? relative(base, requested) : requested
+  const lowered = try lower(source, {
+    runtime,
+    resolveRelative: (specifier) => relative(path.dirname(input), specifier),
+  })
+  const modules = path.join(buildDirectory, "node_modules")
+  try fs.makeDirectory(path.join(modules, "@effect"), { recursive: true })
+  try fs.symlink(packageRoot(), path.join(modules, "fucorytweetlang"))
+  for (const dependency of ["effect", "@effect/platform-node"]) {
+    const location = try Effect.try(() => dependencyRoot(dependency))
+    try fs.symlink(location, path.join(modules, dependency))
+  }
+  try fs.writeFileString(path.join(buildDirectory, "package.json"), "{ \"type\": \"module\" }")
   const program = `${buildDirectory}/${name}.vibe`
   try fs.writeFileString(program, lowered.code)
   const only = try flagOptionalString(parsed, "only")
@@ -194,10 +219,10 @@ effect function runCommand(parsed: Parsed, store: string | undefined) {
     ``,
   ].join("\n")
   try fs.writeFileString(driver, driverSource)
-  // `vibe run` needs a project that includes the driver; the build directory gets its own.
+  // The register loader skips files outside its package. Emit the entire
+  // program so sibling Vibe modules outside the temporary project also run.
   const projectPath = `${buildDirectory}/tsconfig.json`
   try fs.writeFileString(projectPath, BUILD_TSCONFIG)
-  const path = try Path.Path
   if (!flagBoolean(parsed, "json")) {
     try Console.log(`${input} -> ${program}; running ${driver}`)
   }
@@ -206,8 +231,10 @@ effect function runCommand(parsed: Parsed, store: string | undefined) {
     catch: () =>
       new UsageError({ message: "Cannot find the vibelang package. Install fucorytweetlang's dependencies." }),
   })
-  const code = try runInherited(vibe, ["run", driver], { VIBELANG_PROJECT: path.resolve(projectPath) })
-  return code
+  const code = try runInherited(vibe, ["-p", projectPath])
+  if (code !== 0) return code
+  const emitted = path.relative(path.parse(driver).root, driver).replace(/\.vibe$/, ".js")
+  return try runInherited(nodeBinary(), [path.join(buildDirectory, "out", emitted)])
 }
 
 effect function draftCommand(parsed: Parsed) {
@@ -443,6 +470,7 @@ effect function voiceCommand(parsed: Parsed) {
   const workspace = try (try WorkspaceStore).load()
   switch (action) {
     case "derive": {
+      const out = try flagOptionalString(parsed, "out")
       const corpus = try (try CorpusStore).load()
       const name = (try flagOptionalString(parsed, "name")) ?? workspace.voice.name
       const base = {
@@ -457,7 +485,6 @@ effect function voiceCommand(parsed: Parsed) {
       })
       try updateWorkspace((current) => ({ ...current, voice }))
       const text = try Effect.try(() => JSON.stringify(voice, null, 2))
-      const out = try flagOptionalString(parsed, "out")
       if (out !== undefined) {
         const fs = try FileSystem.FileSystem
         const path = try Path.Path
@@ -484,12 +511,16 @@ effect function deckCommand(parsed: Parsed) {
   const html = try fs.readFileString(`${packageRoot()}/src/deck/deck.html`)
   const server = ExperimentalNodeHttpServer.layer({ host, port })
   const displayHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
-  try Console.log(
-    `deck at http://${displayHost}:${port} (${
-      flagBoolean(parsed, "live") ? "live: posting is real" : "dry run: nothing is posted"
-    }). ctrl-c to stop.`,
-  )
-  try Layer.launch(Layer.provide(HttpRouter.serve(app(html), { disableLogger: true }), server))
+  provide server {
+    const { address } = try HttpServer.HttpServer
+    const boundPort = "port" in address ? address.port : port
+    try Console.log(
+      `deck at http://${displayHost}:${boundPort} (${
+        flagBoolean(parsed, "live") ? "live: posting is real" : "dry run: nothing is posted"
+      }). ctrl-c to stop.`,
+    )
+    try Layer.launch(HttpRouter.serve(app(html), { disableLogger: true }))
+  }
   return 0
 }
 
@@ -540,7 +571,7 @@ effect function dispatch(parsed: Parsed, storePath: string | undefined) {
       try compileCommand(parsed)
       return 0
     case "run":
-      return try runCommand(parsed, storePath)
+      return try scoped(runCommand(parsed, storePath))
     case "draft":
       return try draftCommand(parsed)
     case "lint":

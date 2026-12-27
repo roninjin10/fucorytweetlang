@@ -29,6 +29,9 @@ it("turns an archive into a voice that later drafts use, across a model outage",
   writeFileSync(join(dir, "archive", "data", "tweets.js"), `window.YTD.tweets.part0 = ${JSON.stringify(ARCHIVE)}`)
   expect(await cli(0, "tweets", "import", "archive", "--handle", "@fucory")).toContain("imported 2 posts (1 originals")
 
+  expect(await cli(64, "voice", "derive", "--out")).toContain("--out")
+  expect(remote.prompts).toEqual([])
+  expect(existsSync(state("workspace.json"))).toBe(false)
   remote.modelDown = true
   expect(await cli(1, "voice", "derive", "--name", "Will")).toContain("model overloaded")
   expect(existsSync(state("workspace.json"))).toBe(false)
@@ -98,4 +101,15 @@ it.each([
   expect(remote.sent).toEqual([])
   if (env) expect(existsSync(join(dir, ".fucory", "schedule.json"))).toBe(false)
   if (flag) expect(existsSync(join(dir, env))).toBe(false)
+})
+
+
+it("validates CLI flags before writing or drafting", { timeout: 30_000 }, async () => {
+  const { dir, remote, cli, close } = await openProject([FIRST])
+  onTestFinished(close)
+  writeFileSync(join(dir, "a.tweet"), PROGRAM)
+  expect(await cli(64, "compile", "a.tweet", "--out")).toContain("--out")
+  expect(existsSync(join(dir, ".fucory", "build", "a.vibe"))).toBe(false)
+  expect(await cli(0, "draft", "-h")).toContain("fucorytweetlang compile")
+  expect(remote.prompts).toEqual([])
 })

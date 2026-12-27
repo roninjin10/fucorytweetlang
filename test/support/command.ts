@@ -100,10 +100,12 @@ export const openProject = async (posts: ReadonlyArray<string>, store?: string) 
     return output
   }
   const deck = async () => {
-    const probe = createServer()
-    const port = await listen(probe)
-    await once(probe.close(), "close")
-    const { child, done } = start(["deck", "--port", String(port), "--live"])
+    const { child, done } = start(["deck", "--port", "0", "--live"])
+    let output = ""
+    child.stdout!.on("data", (text) => (output += text))
+    const announcedPort = () => Number(/deck at http:\/\/127\.0\.0\.1:(\d+)/.exec(output)?.[1] ?? 0)
+    await expect.poll(announcedPort, { timeout: 10_000 }).toBeGreaterThan(0)
+    const port = announcedPort()
     const call = async (method: string, route: string, body?: unknown) => {
       const headers = { "content-type": "application/json", "x-fucory-deck": "1" }
       const init = body === undefined ? { method, headers } : { method, headers, body: JSON.stringify(body) }

@@ -61,6 +61,20 @@ it.effect("rejects blank or non-numeric values in flagNumber and parses subcomma
   })
 })
 
+it.effect("treats -h as help in any command, but keeps it literal after --", effect () => {
+  const short = parseArgs(["draft", "-h"])
+  const bare = parseArgs(["-h"])
+  const literal = parseArgs(["draft", "--", "-h"])
+  try Effect.try(() => {
+    assert.strictEqual(short.command, "draft")
+    assert.strictEqual(flagBoolean(short, "help"), true)
+    assert.deepStrictEqual(short.positionals, [])
+    assert.strictEqual(flagBoolean(bare, "help"), true)
+    assert.strictEqual(flagBoolean(literal, "help"), false)
+    assert.deepStrictEqual(literal.positionals, ["-h"])
+  })
+})
+
 it.effect("never swallows the following positional after known boolean flags", effect () => {
   const postLive = parseArgs(["post", "--live", "hello world"])
   const draftLong = parseArgs(["draft", "--long", "a long thought"])

@@ -29,6 +29,8 @@ export schema Lowered {
 export interface LowerOptions {
   // The module the lowered code imports runtime types from.
   readonly runtime?: string
+  // Resolve relative imports beside the input when compiling for execution.
+  readonly resolveRelative?: (specifier: string) => string
   // Whether declarations without `export` are exported anyway. Programs run
   // with `fucorytweetlang run` need their specs exported, so this defaults on.
   readonly exportAll?: boolean
@@ -87,6 +89,28 @@ const RESERVED_WORDS: ReadonlySet<string> = new Set([
   "with",
   "yield",
 ])
+
+const NAMED_IMPORT = /^import\s*(?:(type)\s*)?\{([^}]*)\}\s*from\s*["']([^"'\n]+)["']/
+
+// Names the `import { ... }` at `start` already brings in from the runtime, so
+// the generated import footer does not declare them twice. A type-only import
+// of a constant does not count: the lowered code needs its value.
+function runtimeImports(source: string, start: number, runtime: string): ReadonlyArray<string> {
+  const match = source.slice(start).match(NAMED_IMPORT)
+  if (match === null) return []
+  const specifier = match[3] ?? ""
+  if (specifier !== runtime && specifier !== "fucorytweetlang") return []
+  const names: Array<string> = []
+  const body = (match[2] ?? "").replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")
+  for (const part of body.split(",")) {
+    const item = part.trim()
+    const isType = match[1] !== undefined || /^type\s/.test(item)
+    const name = item.replace(/^type\s+/, "")
+    const isConstant = name === name.toUpperCase()
+    if (VALID_IDENT.test(name) && !(isType && isConstant)) names.push(name)
+  }
+  return names
+}
 
 function isValidIdentifier(name: string): boolean {
   return VALID_IDENT.test(name) && !RESERVED_WORDS.has(name)
@@ -1095,11 +1119,13 @@ export effect function lower(source: string, options: LowerOptions = {}) {
   const declarations: Array<Declaration> = []
   const declaredNames = new Set<string>()
   const used = new Set<string>()
+  const imported = new Set<string>()
   let out = ""
   let index = 0
   let line = 1
   let depth = 0
   let atLineStart = true
+  let moduleSpecifier = false
   let canStartRegex = true
 
   while (index < source.length) {
@@ -1250,6 +1276,8 @@ export effect function lower(source: string, options: LowerOptions = {}) {
       atLineStart = false
       continue
     }
+    const wasModuleSpecifier = moduleSpecifier
+    if (!/\s/.test(character)) moduleSpecifier = false
     if (character === "/" && canStartRegex) {
       const end = scanRegexLiteral(source, index)
       out += source.slice(index, end)
@@ -1260,7 +1288,10 @@ export effect function lower(source: string, options: LowerOptions = {}) {
     }
     if (character === "\"" || character === "'") {
       const str = scanQuotedString(source, index)
-      out += source.slice(index, str.end)
+      const specifier = source.slice(index + 1, str.end - 1)
+      out += wasModuleSpecifier && options.resolveRelative && /^\.\.?\//.test(specifier)
+        ? quote(options.resolveRelative(specifier))
+        : source.slice(index, str.end)
       line += str.lines
       index = str.end
       atLineStart = false
@@ -1280,6 +1311,10 @@ export effect function lower(source: string, options: LowerOptions = {}) {
       let wordEnd = index + 1
       while (wordEnd < source.length && /[\w$]/.test(source[wordEnd] ?? "")) wordEnd += 1
       const word = source.slice(index, wordEnd)
+      moduleSpecifier = depth === 0 && (word === "from" || word === "import")
+      if (word === "import" && atLineStart && depth === 0) {
+        for (const name of runtimeImports(source, index, runtime)) imported.add(name)
+      }
       out += word
       index = wordEnd
       atLineStart = false
@@ -1335,8 +1370,8 @@ export effect function lower(source: string, options: LowerOptions = {}) {
     }
   }
 
-  if (used.size > 0) {
-    const names = [...used].sort()
+  const names = [...used].filter((name) => !imported.has(name)).sort()
+  if (names.length > 0) {
     const values = names.filter((name) => name === name.toUpperCase())
     const types = names.filter((name) => name !== name.toUpperCase())
     const imports: Array<string> = []

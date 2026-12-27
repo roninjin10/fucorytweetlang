@@ -37,6 +37,11 @@ export function parseArgs(args: ReadonlyArray<string>, booleanFlags: ReadonlySet
       positionals.push(...args.slice(index + 1))
       break
     }
+    if (arg === "-h") {
+      flags.set("help", true)
+      index += 1
+      continue
+    }
     if (arg.startsWith("--")) {
       const body = arg.slice(2)
       const equals = body.indexOf("=")

@@ -418,6 +418,32 @@ it.effect("handles escaped inline strings and braces inside top-level comments",
   })
 })
 
+it.effect("does not re-import runtime names the program already imports", effect () => {
+  const source = [
+    "import type { Voice } from \"fucorytweetlang\"",
+    "import {",
+    "  compose,",
+    "  DEFAULT_RUBRIC, // explicit default",
+    "  type TweetSpec,",
+    "} from \"fucorytweetlang\"",
+    "voice Will { about \"x\" }",
+    "tweet T \"hi\" {",
+    "  voice Will",
+    "  rubric DEFAULT_RUBRIC",
+    "  model \"grok-4.3\"",
+    "}",
+    "",
+  ].join("\n")
+  const result = try lower(source)
+  const aliased = try lower("import { Voice as V } from \"fucorytweetlang\"\nvoice Will { about \"x\" }\n")
+  const commented = try lower("// import type { Voice } from \"fucorytweetlang\"\nvoice Will { about \"x\" }\n")
+  try Effect.try(() => {
+    assert.strictEqual(result.code.split("from \"fucorytweetlang\"").length - 1, 2)
+    assert.ok(aliased.code.includes("import type { Voice } from \"fucorytweetlang\""))
+    assert.ok(commented.code.endsWith("\nimport type { Voice } from \"fucorytweetlang\"\n"))
+  })
+})
+
 it.effect("only imports DEFAULT_* constants when actually used and handles \\r escapes", effect () => {
   const source = [
     "voice V { about \"line1\\r\\nline2\" }",

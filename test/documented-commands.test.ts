@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -7,8 +7,7 @@ import { describe, expect, it } from "vitest"
 
 // The npm registry has no fucorytweetlang package, so the documented way to run
 // the CLI is a built source checkout. These tests run the shell function as
-// README.md and SKILL.md print it, from a directory outside the checkout. They
-// run only `help` and `prompt`, which read local files and call no service.
+// README.md and SKILL.md print it, from a directory outside the checkout. No test calls an external service.
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 const documents = ["README.md", "SKILL.md"]
@@ -56,4 +55,33 @@ describe("documented commands run from a source checkout", () => {
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout.trim()).toBe(read("SKILL.md").trim())
   })
+})
+
+it("runs a standalone program with sibling imports from outside the checkout", { timeout: 30_000 }, () => {
+  const outside = mkdtempSync(join(tmpdir(), "fucorytweetlang-run-"))
+  try {
+    mkdirSync(join(outside, "posts"))
+    writeFileSync(join(outside, "posts", "helper.vibe"), `import type { Voice } from "fucorytweetlang"
+export const example: Voice = { name: "Will", about: "compiler", soundsLike: "technical", never: [], examples: [] }
+`)
+    writeFileSync(join(outside, "posts", "a.tweet"), `import { example } from "./helper.vibe"
+import type { Voice } from "fucorytweetlang"
+import { DEFAULT_RUBRIC } from "fucorytweetlang"
+voice Author { about "compiler" }
+tweet Example "thought" { voice example }
+export const imported = example
+`)
+    const result = spawnSync(process.execPath, [join(root, "bin/fucorytweetlang.mjs"), "run", "posts/a.tweet", "--only", "None", "--json"], {
+      cwd: outside,
+      env: { PATH: process.env["PATH"] ?? "" },
+      encoding: "utf8",
+      timeout: 25_000,
+    })
+    expect(result.status, result.stderr + result.stdout).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual([])
+    expect(readdirSync(join(outside, ".fucory", "build"))).toEqual([])
+    expect(readdirSync(outside).sort()).toEqual([".fucory", "posts"])
+  } finally {
+    rmSync(outside, { recursive: true, force: true })
+  }
 })

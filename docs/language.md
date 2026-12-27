@@ -111,6 +111,6 @@ Lowers to `Scheduled = { name, spec, at }`. The instant is validated at run time
 
 ## Where the pieces run
 
-- `fucorytweetlang run file.tweet` lowers the file, writes a driver next to it and runs it with `vibe run`, so a `.tweet` program is a real program.
+- `fucorytweetlang run file.tweet` resolves static relative imports beside the `.tweet` file. It creates a temporary project under `.fucory/build`, links the checkout and its runtime dependencies, compiles the driver and imported modules with `vibe`, and runs the emitted JavaScript with Node. The temporary project is removed when the command finishes. Use `compile` to keep the lowered source.
 - A `.tweet` file can define `export effect function main()` and use the lowered constants directly (`examples/with-main.tweet`).
 - `src/flows/Flows.ts` wraps `compose`, scheduling and publishing as Smithers actions and flows, for durable, resumable runs on a Smithers engine.
