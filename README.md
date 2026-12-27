@@ -97,7 +97,7 @@ For posting: `X_ACCESS_TOKEN` (an OAuth 2.0 user token with `tweet.read tweet.wr
 
 **Scheduling.** X has no scheduling API, so fucorytweetlang keeps the queue in `.fucory/schedule.json` (override with `--store <path>` or `FUCORY_STORE`). `schedule add`, `schedule list`, `schedule cancel`, `publish-due` and `daemon` run it. Threads are chains of self-replies. Without `--live`, the CLI and deck preview due posts and leave them pending. A preview daemon prints them again on each poll.
 
-Use one writer per schedule file. Avoid overlapping cron, daemon and deck runs. A crash, interrupted thread or failed queue write can leave a delivered post marked `pending`. Pause automatic publishing and compare the queue with the account's posts before retrying. Otherwise the next run can send the same text again.
+Writers sharing a local queue coordinate through `<path>.lock` and `<path>.claims.json`. A pending item with an outstanding claim is skipped, even after a restart. If a crash or failed write leaves it stuck, stop all writers and [reconcile the claim](docs/architecture.md#recovering-a-scheduled-post) before retrying. A pending status alone cannot tell you whether a thread was delivered. Keep the queue and claims together when moving or restoring them.
 
 **Smithers flows.** `ComposeFlow`, `ScheduleFlow` and `PublishDueFlow` in [src/flows/Flows.ts](src/flows/Flows.ts) wrap the runtime as journaled actions on a Smithers engine, so a run is resumable and every step is cached by payload. Import them from `fucorytweetlang/flows`.
 

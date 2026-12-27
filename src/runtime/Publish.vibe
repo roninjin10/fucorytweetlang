@@ -19,11 +19,11 @@ export schema PublishReport {
 
 effect function publishOne(post: ScheduledPost) {
   const store = try ScheduleStore
-  const claimed = try store.tryClaim(post.id)
+  const poster = try Poster
+  const claimed = try store.tryClaim(post.id, poster.dryRun === true ? undefined : "delivery")
   if (claimed === undefined) return undefined
   return try Effect.ensuring(
     effect {
-      const poster = try Poster
       const outcome = try exit(poster.post(claimed.posts))
       const handled = match (outcome) {
         when Exit.Success(let posted): effect {

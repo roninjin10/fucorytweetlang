@@ -398,6 +398,7 @@ effect function postDraftNow(id: string) {
       if (best === undefined) throw new DeckError({ status: 409, reason: "This draft has nothing to post." })
       if (!best.lint.ok) throw new DeckError({ status: 409, reason: "The draft fails the linter. Edit it first." })
       const store = try ScheduleStore
+      const poster = try Poster
       let claimed: ScheduledPost | undefined
       if (draft.scheduledId !== undefined) {
         const existing = (try store.all()).find((entry) => entry.id === draft.scheduledId)
@@ -405,14 +406,13 @@ effect function postDraftNow(id: string) {
           throw new DeckError({ status: 409, reason: "This draft was already posted on schedule." })
         }
         if (existing !== undefined && existing.status === "pending") {
-          claimed = try store.tryClaim(existing.id)
+          claimed = try store.tryClaim(existing.id, poster.dryRun === true ? undefined : "delivery")
           if (claimed === undefined) {
             throw new DeckError({ status: 409, reason: "This draft is currently being published." })
           }
         }
       }
       const runPost = effect {
-        const poster = try Poster
         if (poster.dryRun === true) return { ...try poster.post(best.draft.posts), dryRun: true }
         const outcome = try exit(poster.post(best.draft.posts))
         if (Exit.isSuccess(outcome)) {

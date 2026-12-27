@@ -18,12 +18,14 @@ export service ScheduleStore {
   modify(
     change: (posts: ReadonlyArray<ScheduledPost>) => ReadonlyArray<ScheduledPost>,
   ): ReadonlyArray<ScheduledPost>!StoreError
-  tryClaim(id: string): (ScheduledPost | undefined)!StoreError
+  // A delivery claim must survive an uncertain outcome in the file store.
+  tryClaim(id: string, intent?: "delivery"): (ScheduledPost | undefined)!StoreError
   releaseClaim(id: string): void!never
 }
 
 export const DEFAULT_STORE_PATH = ".fucory/schedule.json"
 
+const Claims = Schema.Array(Schema.String)
 const Posts = Schema.Array(ScheduledPostSchema)
 
 function describeFailure(error: unknown): string {
@@ -32,28 +34,26 @@ function describeFailure(error: unknown): string {
     : String(error)
 }
 
-effect function readPosts(fs: FileSystem.FileSystem, path: string) {
+effect function readList<A>(
+  fs: FileSystem.FileSystem,
+  path: string,
+  schema: Schema.Codec<ReadonlyArray<A>>,
+  allowBlank = false,
+) {
   return effect {
-    const exists = try fs.exists(path)
-    if (!exists) return [] as ReadonlyArray<ScheduledPost>
+    if (!(try fs.exists(path))) return [] as ReadonlyArray<A>
     const text = try fs.readFileString(path)
-    if (text.trim() === "") return [] as ReadonlyArray<ScheduledPost>
+    if (allowBlank && text.trim() === "") return [] as ReadonlyArray<A>
     const raw = try Effect.try(() => JSON.parse(text))
-    return try Schema.decodeUnknownEffect(Posts)(raw)
+    return try Schema.decodeUnknownEffect(schema)(raw)
   } catch effect (error) => {
     throw new StoreError({ path, reason: describeFailure(error) })
   }
 }
 
-effect function writePosts(
-  fs: FileSystem.FileSystem,
-  directory: string,
-  path: string,
-  posts: ReadonlyArray<ScheduledPost>,
-) {
+effect function writeList(fs: FileSystem.FileSystem, path: string, entries: ReadonlyArray<unknown>) {
   return effect {
-    try fs.makeDirectory(directory, { recursive: true })
-    const text = try Effect.try(() => JSON.stringify(posts, null, 2))
+    const text = try Effect.try(() => JSON.stringify(entries, null, 2))
     const millis = try Clock.currentTimeMillis
     const noise = try Random.nextIntBetween(100000, 999999)
     const temp = `${path}.${millis.toString(36)}.${noise.toString(36)}.tmp`
@@ -69,8 +69,38 @@ effect function writePosts(
   }
 }
 
-// A store backed by one JSON file. Mutations are serialized with a semaphore
-// and written atomically via temp file + rename.
+// Hold the exclusive file only for a local transaction. Never retry the
+// transaction itself or expire an existing lock based on its age.
+effect function transaction<A>(
+  fs: FileSystem.FileSystem,
+  directory: string,
+  lockPath: string,
+  operation: A!StoreError,
+) {
+  return try Effect.uninterruptible(effect {
+    effect {
+      try fs.makeDirectory(directory, { recursive: true })
+      try Effect.retry(fs.writeFileString(lockPath, "", { flag: "wx" }), {
+        while: (error) => error.reason._tag === "AlreadyExists",
+        times: 100,
+        schedule: Schedule.spaced("20 millis"),
+      })
+    } catch effect (error) => {
+      throw new StoreError({ path: lockPath, reason: describeFailure(error) })
+    }
+    const result = try exit(operation)
+    effect {
+      try fs.remove(lockPath)
+    } catch effect (error) => {
+      throw new StoreError({ path: lockPath, reason: describeFailure(error) })
+    }
+    if (Exit.isFailure(result)) return try Effect.failCause(result.cause)
+    return result.value
+  })
+}
+
+// A short queue lock protects mutations across processes. The claims file
+// holds individual IDs across the longer interval when a poster can run.
 export function fileStore(path: string = DEFAULT_STORE_PATH) {
   return Layer.effect(
     ScheduleStore,
@@ -78,36 +108,52 @@ export function fileStore(path: string = DEFAULT_STORE_PATH) {
       const fs = try FileSystem.FileSystem
       const pathService = try Path.Path
       const directory = pathService.dirname(path)
+      const claimsPath = `${path}.claims.json`
       const lock = try Semaphore.make(1)
-      const inFlight = new Set<string>()
+      const owned = new Map<string, boolean>()
+      const locked = <A>(operation: A!StoreError) =>
+        lock.withPermits(1)(transaction(fs, directory, `${path}.lock`, operation))
+      const readPosts = readList(fs, path, Posts, true)
+      const readClaims = readList(fs, claimsPath, Claims)
       return {
         effect all() {
-          return try lock.withPermits(1)(readPosts(fs, path))
+          return try lock.withPermits(1)(readPosts)
         },
         effect save(posts) {
-          try lock.withPermits(1)(writePosts(fs, directory, path, posts))
+          try locked(writeList(fs, path, posts))
         },
         effect modify(change) {
-          return try lock.withPermits(1)(effect {
-            const next = change(try readPosts(fs, path))
-            try writePosts(fs, directory, path, next)
+          return try locked(effect {
+            const next = change(try readPosts)
+            try writeList(fs, path, next)
             return next
           })
         },
-        effect tryClaim(id) {
-          return try lock.withPermits(1)(effect {
-            if (inFlight.has(id)) return undefined
-            const posts = try readPosts(fs, path)
-            const found = posts.find((post) => post.id === id)
+        effect tryClaim(id, intent) {
+          return try locked(effect {
+            const found = (try readPosts).find((post) => post.id === id)
             if (found === undefined || found.status !== "pending") return undefined
-            inFlight.add(id)
+            const claims = try readClaims
+            if (claims.includes(id)) return undefined
+            try writeList(fs, claimsPath, [...claims, id])
+            owned.set(id, intent === "delivery")
             return found
           })
         },
         effect releaseClaim(id) {
-          try Effect.sync(() => {
-            inFlight.delete(id)
-          })
+          // Losing a write or a read must leave the claim in place. A new
+          // layer cannot release a claim it never acquired.
+          try Effect.ignore(locked(effect {
+            const delivery = owned.get(id)
+            if (delivery === undefined) return
+            owned.delete(id)
+            if (delivery) {
+              const found = (try readPosts).find((post) => post.id === id)
+              if (found === undefined || found.status === "pending") return
+            }
+            const claims = try readClaims
+            try writeList(fs, claimsPath, claims.filter((claim) => claim !== id))
+          }))
         },
       }
     },

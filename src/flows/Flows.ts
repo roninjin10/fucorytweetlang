@@ -144,7 +144,8 @@ export const implementations = Layer.mergeAll(
         if (existing === undefined && post.status !== "pending") {
           return yield* new FlowError({ stage: "publish", reason: `Post ${post.id} is ${post.status}, not pending.` })
         }
-        const claimed = existing === undefined ? post : yield* store.tryClaim(post.id)
+        const poster = yield* Poster
+        const claimed = existing === undefined ? post : yield* store.tryClaim(post.id, poster.dryRun === true ? undefined : "delivery")
         if (claimed === undefined) {
           const latest = (yield* store.all()).find((entry) => entry.id === post.id)
           if (latest !== undefined && latest.status === "posted") return latest
@@ -154,7 +155,6 @@ export const implementations = Layer.mergeAll(
           return yield* new FlowError({ stage: "publish", reason: `Post ${post.id} is already being published.` })
         }
         const run = Effect.gen(function*() {
-          const poster = yield* Poster
           const outcome = yield* Effect.result(poster.post(claimed.posts))
           if (outcome._tag === "Success") {
             if (poster.dryRun === true) return claimed
