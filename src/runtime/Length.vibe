@@ -12,7 +12,7 @@ const URL_PATTERN =
   /https?:\/\/(?:[^\s<>"')\].,!?;:]|[.,!?;:]+(?=[^\s<>"')\].,!?;:]))+|(?<![\w.@/])(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|sh|ai|xyz|co|app|me|so|tech|gg|tv)(?:\/(?:[^\s<>"')\].,!?;:]|[.,!?;:]+(?=[^\s<>"')\].,!?;:]))*|(?![\w-]|\.\w))/gi
 
 const EMOJI_PATTERN =
-  /\p{RI}\p{RI}|(?:\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D(?:\p{Extended_Pictographic})(?:\uFE0F|\p{Emoji_Modifier})?)*/gu
+  /\u{1F3F4}[\u{E0061}-\u{E007A}\u{E0030}-\u{E0039}]+\u{E007F}|\p{RI}\p{RI}|(?:\p{Extended_Pictographic}|[0-9#*]\uFE0F?\u20E3)(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D(?:\p{Extended_Pictographic})(?:\uFE0F|\p{Emoji_Modifier})?)*/gu
 
 // Common bare filenames / code identifiers that look like `.sh` or `.io`
 // domains without a scheme or path. With `https://` or a `/path` they still

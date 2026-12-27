@@ -185,3 +185,39 @@ check("phrase matching ignores case, including Unicode case folding", () => {
   assert.notInclude(rulesOf("the outlet that sinks in water"), "slop-phrase")
   assert.notInclude(neverRules("we shipped synergyx today", "synergy"), "voice-never")
 })
+
+check("distinguishes subordinate clauses from a repeated contrast", () => {
+  assert.strictEqual(lintText("That's not how it's built.").ok, true)
+  assert.strictEqual(lintText("It's not clear that it's faster.").ok, true)
+  assert.include(rulesOf("It's not speed; it's clarity."), "contrast-cliche")
+  assert.include(rulesOf("It isn't speed. It is clarity."), "contrast-cliche")
+})
+
+check("uses position to distinguish bare thread markers from dates and ratios", () => {
+  assert.notInclude(rulesOf("We shipped it on 12/25"), "thread-marker")
+  assert.notInclude(rulesOf("We shipped it on 1/5"), "thread-marker")
+  assert.notInclude(rulesOf("9/10 outages were DNS."), "thread-marker")
+  assert.include(rulesOf("9/10: The next step."), "thread-marker")
+  assert.include(rulesOf("The next step (9/10)"), "thread-marker")
+  assert.ok(lint(["Opening.", "2/3 The next step.", "Closing."]).issues.some((issue) => issue.rule === "thread-marker"))
+  assert.ok(lint(["1/5 First.", "Next."]).issues.some((issue) => issue.rule === "thread-marker"))
+  assert.ok(lint(["Opening.", "Closing. 2/2"]).issues.some((issue) => issue.rule === "thread-marker"))
+})
+
+check("matches literal voice exclusions with either style of apostrophe", () => {
+  for (const phrase of ["we're shipping", "we’re shipping"]) {
+    const voice = { ...DEFAULT_VOICE, never: [phrase] }
+    for (const text of ["We're shipping today.", "We’re shipping today."]) {
+      assert.ok(lintText(text, { voice }).issues.some((issue) => issue.rule === "voice-never"))
+    }
+  }
+})
+
+check("allows numeric issue references and still flags hashtags containing letters", () => {
+  assert.strictEqual(lintText("Closed #4021 after 3 years.").ok, true)
+  assert.include(rulesOf("#ai"), "hashtag")
+  assert.include(rulesOf("#100days"), "hashtag")
+  assert.include(rulesOf("#123発表"), "hashtag")
+  const hit = lintText("Closed #4021 #dev").issues.find((issue) => issue.rule === "hashtag")
+  assert.strictEqual(hit?.excerpt, "#dev")
+})

@@ -53,6 +53,7 @@ Thought + Voice + Rubric + PromptSet
 - **Queue partitioning**: `due(posts, now)` selects `status === "pending" && Date.parse(at) <= now` oldest-first; `upcoming(posts, now)` selects strictly future pending posts oldest-first. `due` and `upcoming` form a disjoint partition of all valid pending posts.
 - **Atomic JSON storage (`src/runtime/Store.vibe`)**: `fileStore` persists `.fucory/schedule.json` by writing a random-suffixed temporary sibling file and atomically renaming it into place; `memoryStore` provides an Effect `Ref`-backed layer for deterministic tests.
 - **Publishing (`src/runtime/Publish.vibe`)**: `publishDue()` publishes every due post sequentially via `Poster` (chaining threads via `in_reply_to_tweet_id`), transitioning each post from `pending` to `posted` (recording `postedIds`) or `failed` (recording `error`).
+- **Delivery limits**. Each `fileStore` layer owns its own semaphore and in-flight claims. Two layers can claim the same item or overwrite one another's changes. Delivery happens before the status update, so a failed write or interruption can leave a pending item with an unknown delivery outcome. Preview runs leave pending items unchanged.
 - **Durable Workflows (`src/flows/Flows.ts`)**: `ComposeFlow`, `ScheduleFlow`, and `PublishDueFlow` wrap runtime operations as versioned, payload-cached Smithers `Action`s over `FlowEngine`.
 
 ## 4. Security Boundaries

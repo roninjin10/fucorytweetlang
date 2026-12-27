@@ -57,3 +57,14 @@ it.effect("reports the limit", effect () => {
     assert.strictEqual(fits(long, 25000), true)
   })
 })
+
+check("counts the England, Scotland and Wales subdivision flags as single emoji", () => {
+  const england = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"
+  const scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}"
+  const wales = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}"
+  for (const flag of [england, scotland, wales]) {
+    assert.strictEqual(weightedLength(flag), 2)
+    assert.deepStrictEqual(emojis(flag), [flag])
+  }
+  assert.strictEqual(weightedLength(england + scotland + wales), 6)
+})

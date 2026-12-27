@@ -195,7 +195,7 @@ export interface LintOptions {
 }
 
 const EMOJI_LINE = /^\s*(?:\p{Extended_Pictographic}|\p{RI})/u
-const HASHTAG = /(^|\s)#[\p{L}\p{N}_]+/gu
+const HASHTAG = /(^|\s)#(?=\p{N}*[\p{L}_])[\p{L}\p{N}_]+/gu
 const OPEN_THREAD_MARKER = /(?:^|\s)\d{1,2}\/(?=\s|$|[:.)])/
 const PAREN_THREAD_MARKER = /(?:^|\s)([(\[])(\d{1,2})\s*\/\s*(\d{1,2})[)\]]/g
 const COLON_THREAD_MARKER = /(?:^|\s)(\d{1,2})\s*\/\s*(\d{1,2}):/g
@@ -203,7 +203,7 @@ const START_THREAD_MARKER = /^\s*(\d{1,2})\s*\/\s*(\d{1,2})(?=\s|$|[.):-])(.*)$/
 const END_THREAD_MARKER = /(?:^|\s)(\d{1,2})\s*\/\s*(\d{1,2})\s*$/
 const A_THREAD_MARKER = /(?:^|\s)\(a thread\)(?=\s|[.,!?]|$)|^\s*a thread\s*[:.!]?\s*$/im
 const CONTRAST =
-  /\b(?:(?:(?:it|that)'?s\s+not|(?:it|this|that)\s+(?:is\s+not|isn'?t))\s+(?:just\s+|only\s+)?(?:about\s+)?[^.;,!?\n—]{1,50}(?:[,;.]|\s*—|\s*--)?\s*(?:(?:it|that)'?s|(?:it|this|that)\s+is)\s+(?:about\s+)?|not\s+about\s+[^.;,!?\n—]{1,50}(?:[,;.]|\s*—|\s*--)?\s*(?:(?:it|that)'?s|(?:it|this|that)\s+is)\s+about\b)/i
+  /\b(?:(?:(?:it|that)'?s\s+not|(?:it|this|that)\s+(?:is\s+not|isn'?t))\s+(?:just\s+|only\s+)?(?:about\s+)?[^.;,!?\n—]{1,50}(?:[,;.—]|--)\s*(?:(?:it|that)'?s|(?:it|this|that)\s+is)\s+(?:about\s+)?|not\s+about\s+[^.;,!?\n—]{1,50}(?:[,;.—]|--)\s*(?:(?:it|that)'?s|(?:it|this|that)\s+is)\s+about\b)/i
 const NEGATIVE_PARALLEL = /\bnot\s+(?:just|only)\s+[^.;,!?\n—]{1,50}[,;.]?\s*but\s+(?:also\s+)?/i
 const WHY_BECAUSE = /\bwhy\?\s+(?:because|simple|easy)\b/i
 const TRAILING_PARTICIPLE =
@@ -313,7 +313,7 @@ function isThreadFraction(numeratorRaw: string, denominatorRaw: string): boolean
 }
 
 function findThreadMarker(posts: ReadonlyArray<string>): string | undefined {
-  for (const post of posts) {
+  for (const [index, post] of posts.entries()) {
     if (post.includes("🧵")) return "🧵"
     const openHit = excerpt(post, OPEN_THREAD_MARKER)
     if (openHit !== undefined) return openHit
@@ -325,15 +325,21 @@ function findThreadMarker(posts: ReadonlyArray<string>): string | undefined {
     for (const match of post.matchAll(COLON_THREAD_MARKER)) {
       if (isThreadFraction(match[1] ?? "", match[2] ?? "")) return match[0].trim()
     }
+    // Bare fractions also occur in dates and ratios. Use the post's position
+    // as evidence of numbering, keeping 1/n for an opening post.
+    const numbered = (match: RegExpMatchArray) =>
+      isThreadFraction(match[1] ?? "", match[2] ?? "")
+      && Number(match[1]) === index + 1
+      && (index === 0 || Number(match[2]) === posts.length)
     const startMatch = post.match(START_THREAD_MARKER)
     if (startMatch !== null) {
       const rest = startMatch[3] ?? ""
-      if (isThreadFraction(startMatch[1] ?? "", startMatch[2] ?? "") && !/^\s+of\b/i.test(rest)) {
+      if (numbered(startMatch) && !/^\s+of\b/i.test(rest)) {
         return `${startMatch[1]}/${startMatch[2]}`
       }
     }
     const endMatch = post.match(END_THREAD_MARKER)
-    if (endMatch !== null && isThreadFraction(endMatch[1] ?? "", endMatch[2] ?? "")) {
+    if (endMatch !== null && numbered(endMatch) && !/\bon\s*$/i.test(post.slice(0, endMatch.index))) {
       return `${endMatch[1]}/${endMatch[2]}`
     }
   }
@@ -628,7 +634,7 @@ const rules: ReadonlyArray<Rule> = [
       const voice = options.voice
       if (voice === undefined) return []
       const literalNever = voice.never
-        .map((item) => item.trim().toLowerCase())
+        .map((item) => normalizeQuotes(item.trim()).toLowerCase())
         .filter((item) => item.length > 0 && !CONCEPTUAL_NEVER_CATEGORIES.has(item))
       return findPhrases(text, literalNever).map((phrase) => ({
         message: `${voice.name} never says "${phrase}".`,
