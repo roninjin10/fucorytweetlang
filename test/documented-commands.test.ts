@@ -34,6 +34,15 @@ const runDocumented = (file: string, command: string) => {
   }
 }
 
+it("describes the scheduled thread for readers who cannot see the deck screenshot", () => {
+  const image = /!\[([^\]]*)\]\((docs\/evidence\/06-scheduled\.png)\)/.exec(read("README.md"))
+  expect(image, "scheduled thread screenshot").not.toBeNull()
+  const [, description, path] = image!
+  expect(description).toMatch(/thread/i)
+  expect(description).toMatch(/schedul/i)
+  expect(readFileSync(join(root, path!)).subarray(1, 4).toString()).toBe("PNG")
+})
+
 describe("documented commands run from a source checkout", () => {
   it.each(documents)("%s does not send readers to the unpublished registry package", (file) => {
     const lines = read(file).split("\n")

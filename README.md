@@ -43,7 +43,7 @@ fucorytweetlang publish-due --live              # from cron, when the time comes
 
 [docs/evidence](docs/evidence/README.md) has a recording of the CLI and a recording of the deck in Chrome, with screenshots, plus the test and check output and the commands to reproduce them. The model in the recordings is `scripts/mock-xai.mjs`, a local stand-in for the xAI Responses API, so they prove the plumbing rather than Grok's writing.
 
-![The deck](docs/evidence/06-scheduled.png)
+![A four-post thread passed the scoring gate and is scheduled for December 2 at 9 a.m. Pacific.](docs/evidence/06-scheduled.png)
 
 ## For agents
 
