@@ -127,6 +127,21 @@ describe("the command line only posts with --live", { timeout: 60_000 }, () => {
     expect(requests()).toEqual([])
   })
 
+  it("forcing a lint override does not enable publishing or preview future posts", () => {
+    const direct = cli(["post", "--force", slop])
+    expect(direct.status, direct.stderr).toBe(0)
+    expect(direct.stdout).toContain("[dry-run] post:")
+    add(past, [slop], ["--force"])
+    add(future, [second])
+    const before = queue()
+    const preview = cli(["publish-due"])
+    expect(preview.status, preview.stderr).toBe(0)
+    expect(preview.stdout).toContain(slop)
+    expect(preview.stdout).not.toContain(second)
+    expect(queue()).toEqual(before)
+    expect(requests()).toEqual([])
+  })
+
   it("previews a due thread twice without rewriting its queue and later publishes exactly once", () => {
     const file = "custom.json"
     add(past, [first, second], ["--store", file])

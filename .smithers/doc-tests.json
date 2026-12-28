@@ -1,0 +1,9 @@
+{
+  "README.md": [
+    "test/cli-posting-safety.test.ts",
+    "test/author-journey.e2e.test.ts",
+    "test/schedule-model.test.ts",
+    "test/documented-commands.test.ts",
+    "test/deck-restart.e2e.test.ts"
+  ]
+}
