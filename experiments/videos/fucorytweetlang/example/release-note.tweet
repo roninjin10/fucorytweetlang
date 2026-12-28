@@ -1,0 +1,30 @@
+// Original example for the product video. The voice is fictional.
+voice Bench {
+  about "Builds small developer tools and posts one measured claim at a time."
+  sounds like "plain, lowercase, specific"
+  never "hashtags", "emoji", "game day"
+  example "cut the cold start from 900ms to 210ms by loading one config file later."
+}
+
+thought Queue {
+  "a queue you can read in a text editor is easier to trust"
+}
+
+rubric Strict {
+  specificity >= 4
+  hook >= 4
+  slop <= 1
+  overall >= 4
+}
+
+tweet QueueNote from Queue {
+  voice Bench
+  max 240
+  variants 4
+  rubric Strict
+}
+
+schedule Morning {
+  post QueueNote
+  at "2026-12-24 09:00 America/Los_Angeles"
+}

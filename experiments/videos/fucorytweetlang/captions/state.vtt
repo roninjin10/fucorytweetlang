@@ -1,0 +1,83 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:03.250
+Where does fucorytweetlang stand on December 25, 2026?
+
+2
+00:00:03.250 --> 00:00:09.250
+It is a small language: you describe a post, and tools draft,
+score and schedule it.
+
+3
+00:00:09.250 --> 00:00:12.833
+The public history is young: eleven commits on main.
+
+4
+00:00:12.833 --> 00:00:17.458
+Eight of them landed on two days, November 30 and December 5.
+
+5
+00:00:17.458 --> 00:00:20.708
+Three more followed, the latest on December 18.
+
+6
+00:00:20.708 --> 00:00:24.292
+On November 30 the project recorded 45 passing tests.
+
+7
+00:00:24.292 --> 00:00:28.917
+On the current commit we ran 139, and all of them passed.
+
+8
+00:00:28.917 --> 00:00:34.583
+One check could not finish in our sandbox, so we make no claim
+about it.
+
+9
+00:00:34.583 --> 00:00:40.958
+Adoption is a blank. The package is not on npm, so there are
+no downloads to count.
+
+10
+00:00:40.958 --> 00:00:46.292
+We could not read stars or forks, and we found no published
+user count.
+
+11
+00:00:46.292 --> 00:00:51.625
+The project has recorded its main workflows, using a local
+stand-in for the model.
+
+12
+00:00:51.625 --> 00:00:56.958
+Its README says live calls to Grok and X are not covered by
+tests.
+
+13
+00:00:56.958 --> 00:01:02.625
+Alternatives are ahead on distribution. Postiz's command line
+had about 31,000 downloads in a month.
+
+14
+00:01:02.625 --> 00:01:07.250
+Three smaller packages for posting to X had between 283 and
+911.
+
+15
+00:01:07.250 --> 00:01:11.875
+Downloads are not people, but this project has no number to
+compare.
+
+16
+00:01:11.875 --> 00:01:15.458
+Watch for three things. First, a release on npm.
+
+17
+00:01:15.458 --> 00:01:18.708
+Second, a recorded run against the real services.
+
+18
+00:01:18.708 --> 00:01:24.042
+Third, a dated usage figure. Until then, this is tested code
+with unknown reach.

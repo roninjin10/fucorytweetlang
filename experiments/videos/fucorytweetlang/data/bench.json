@@ -1,0 +1,48 @@
+{
+ "sha": "f5965ebcb4cfc75332430001053b379285cdcdfa",
+ "command": "bun run bench",
+ "runtime": "Bun 1.4.5, Linux, shared 4-core sandbox",
+ "date": "2026-12-25",
+ "rows": [
+  {
+   "name": "compiler/lower-shower-thought",
+   "p50_us": 91.66,
+   "p95_us": 242.15
+  },
+  {
+   "name": "compiler/lower-launch-thread",
+   "p50_us": 126.11,
+   "p95_us": 262.59
+  },
+  {
+   "name": "prompts/render-template",
+   "p50_us": 0.89,
+   "p95_us": 1.17
+  },
+  {
+   "name": "prompts/system-bundle",
+   "p50_us": 11.92,
+   "p95_us": 60.52
+  },
+  {
+   "name": "lint/weightedLength+lint-pair",
+   "p50_us": 49.09,
+   "p95_us": 125.42
+  },
+  {
+   "name": "corpus/byEngagement-1000",
+   "p50_us": 179.72,
+   "p95_us": 267.83
+  },
+  {
+   "name": "corpus/exemplary+top12-200",
+   "p50_us": 4114.15,
+   "p95_us": 6191.4
+  },
+  {
+   "name": "compose/rank-50-candidates",
+   "p50_us": 104.61,
+   "p95_us": 213.8
+  }
+ ]
+}

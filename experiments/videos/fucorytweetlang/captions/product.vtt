@@ -1,0 +1,88 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:04.625
+Let's take one thought from a text file to a queued post.
+
+2
+00:00:04.625 --> 00:00:09.958
+We use the project's mock model, so this shows the workflow,
+not Grok's writing.
+
+3
+00:00:09.958 --> 00:00:13.542
+Clone the project, install its locked packages and build.
+
+4
+00:00:13.542 --> 00:00:17.833
+Then start the mock model and point the tool at it.
+
+5
+00:00:17.833 --> 00:00:21.417
+In a dot tweet file, write down the thought.
+
+6
+00:00:21.417 --> 00:00:26.417
+Set the bar with a rubric: minimum scores, and a limit on
+slop.
+
+7
+00:00:26.417 --> 00:00:30.708
+Then ask for four drafts, and give the post a time.
+
+8
+00:00:30.708 --> 00:00:36.708
+Try the linter by itself. This post fails with three errors
+and a reason for each.
+
+9
+00:00:36.708 --> 00:00:39.625
+A specific, plain sentence comes back clean.
+
+10
+00:00:39.625 --> 00:00:42.875
+Now run the program with the schedule flag.
+
+11
+00:00:42.875 --> 00:00:46.458
+Look for two lines: passed the gate, and scheduled.
+
+12
+00:00:46.458 --> 00:00:51.083
+What happened to the four drafts? The linter stopped two
+before judging.
+
+13
+00:00:51.083 --> 00:00:54.667
+The judge ranked one lower for having nothing concrete.
+
+14
+00:00:54.667 --> 00:00:57.917
+The winner was tightened, judged again, and queued.
+
+15
+00:00:57.917 --> 00:01:03.583
+The time we chose has passed, so publish-due sends the post to
+a dry run.
+
+16
+00:01:03.583 --> 00:01:08.917
+Run it again and nothing is due. The post does not go out
+twice.
+
+17
+00:01:08.917 --> 00:01:12.167
+The queue file confirms it: pending became posted.
+
+18
+00:01:12.167 --> 00:01:16.125
+One warning. The measurements in this post are made up.
+
+19
+00:01:16.125 --> 00:01:20.750
+The mock's template added them, and the gate still let them
+through.
+
+20
+00:01:20.750 --> 00:01:25.042
+So check the facts yourself before you turn on live posting.
